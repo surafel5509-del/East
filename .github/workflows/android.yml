@@ -36,7 +36,20 @@ jobs:
           gradle-version: "8.9"
 
       - name: Generate Gradle wrapper
-        run: gradle wrapper --gradle-version 8.9 --distribution-type bin
+        run: |
+          set +e
+          gradle wrapper --gradle-version 8.9 --distribution-type bin > /tmp/wrap.log 2>&1
+          EC=$?
+          if [ $EC -ne 0 ]; then
+            sleep 5
+            gradle wrapper --gradle-version 8.9 --distribution-type bin >> /tmp/wrap.log 2>&1
+            EC=$?
+          fi
+          if [ $EC -ne 0 ]; then
+            tail -30 /tmp/wrap.log | while IFS= read -r line; do echo "::error::WRAP $line"; done
+            exit $EC
+          fi
+          ls -la gradle/wrapper/
 
       - name: Unit tests
         run: |
