@@ -40,7 +40,7 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
         setPadding(2, 2, 2, 2)
     }
 
-    private fun editNum(initial: String, signed: Boolean = true, onApply: (String) -> Unit): EditText = EditText(ctx).apply {
+    private fun editNum(initial: String, signed: Boolean = true, onApply: (String) -> Unit = {}): EditText = EditText(ctx).apply {
         setText(initial); textSize = 11f; setTextColor(Color.parseColor("#dbe7f3"))
         setBackgroundColor(Color.parseColor("#101c29"))
         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or if (signed) InputType.TYPE_NUMBER_FLAG_SIGNED else 0
@@ -50,7 +50,7 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
         }
     }
 
-    private fun editText(initial: String, onApply: (String) -> Unit, multiline: Boolean = false): EditText = EditText(ctx).apply {
+    private fun editText(initial: String, multiline: Boolean = false, onApply: (String) -> Unit): EditText = EditText(ctx).apply {
         setText(initial); textSize = 11f; setTextColor(Color.parseColor("#dbe7f3"))
         setBackgroundColor(Color.parseColor("#101c29"))
         if (multiline) { minLines = 6; gravity = Gravity.TOP or Gravity.START; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
@@ -304,7 +304,7 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
         obj.script?.let { script ->
             val b = section(container, "Lua Script", { obj.script = null })
             switchRow(b, "Enabled", script.enabled) { script.enabled = it }
-            val code = editText(script.source, { script.source = it }, multiline = true)
+            val code = editText(script.source, multiline = true) { script.source = it }
             code.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             b.addView(code)
             val r = row()

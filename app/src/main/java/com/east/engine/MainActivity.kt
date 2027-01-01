@@ -343,7 +343,7 @@ class MainActivity : AppCompatActivity() {
         }
         glView.moveDragEnabled = { !runtime.playing && (tool == "move" || tool == "rotate" || tool == "scale") }
         glView.isNearSelected = { x, y ->
-            val sel = selectedId?.let { project.active.find(it) } ?: false.also { return@let false }
+            val sel = selectedId?.let { project.active.find(it) } ?: return@isNearSelected false
             val w = project.active.worldOf(sel)
             val p = glRenderer.projectToScreen(w.position, glView.width.toFloat(), glView.height.toFloat())
             if (p == null) false else hypot((x - p.first).toDouble(), (y - p.second).toDouble()) < dp(80)
@@ -853,7 +853,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateProfiler() {
         if (profilerText.parent == null) return
-        val usedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024 * 1024)
+        val usedMb = (java.lang.Runtime.getRuntime().totalMemory() - java.lang.Runtime.getRuntime().freeMemory()) / (1024 * 1024)
         profilerText.text = "FPS: ${fps.toInt()}   Frame: ${if (fps > 0) (1000f / fps).toInt() else 0} ms\n" +
             "Draw calls: ${glRenderer.drawCalls}   Triangles: ${glRenderer.triangles}   Culled: ${glRenderer.culled}\n" +
             "Physics bodies: ${runtime.bodyCount()}   Lua scripts: ${runtime.luaStates.size}   Objects: ${project.active.objects.size}\n" +
@@ -871,7 +871,7 @@ class MainActivity : AppCompatActivity() {
         buildBox.removeAllViews()
         fun btnRow(vararg defs: Pair<String, () -> Unit>) {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            defs.forEach { (t, f) -> r.addView(mkBtn(t, f)) }
+            defs.forEach { (t, f) -> r.addView(mkBtn(t) { f() }) }
             buildBox.addView(r)
         }
         buildBox.addView(smallLabel("Android Export & Project Settings", 11f, "#8fd8cb"))
@@ -947,7 +947,7 @@ class MainActivity : AppCompatActivity() {
         assetsBox.removeAllViews()
         fun btnRow(vararg defs: Pair<String, () -> Unit>) {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            defs.forEach { (t, f) -> r.addView(mkBtn(t, f)) }
+            defs.forEach { (t, f) -> r.addView(mkBtn(t) { f() }) }
             assetsBox.addView(r)
         }
         btnRow(
