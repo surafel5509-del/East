@@ -42,6 +42,15 @@ Command line: `./gradlew :app:assembleDebug` (generate the wrapper once with
 - **CUBICSPLINE** glTF samplers: Hermite interpolation for translation/scale (rotation uses slerp approximation).
 - **GPU-instanced particles**: 3D emitters now render as instanced camera-facing billboards (one draw call per emitter, soft round sprites, per-particle fade/growth) instead of GL points; falls back to points if the program fails to link.
 
+## What's new in v0.5 (professional upgrade)
+- **Script system fixed & rebuilt**: the Lua bridge called `Update(dt)`/`OnCollisionEnter(name)` with a corrupted stack (callbacks never ran — only `Start()` worked). Fixed with proper argument passing, per-object error throttling (a failing script disables itself with one clear console message instead of dying silently), and a new `Object.GetPosition(name)` API.
+- **Full script editor** (new </> Script tab): file list of object scripts + .lua assets, line-number gutter, syntax highlighting, ✓ Check button, 9 ready-to-run templates (movement, platformer jump, pickup+save, chase, anim driver…), + New .lua, attach asset to selected object.
+- **Controls fixed**: same root cause as above (scripts-driven movement never ran); joystick + JUMP button + WASD/arrows verified wired in both editor and player.
+- **Professional UI**: icon toolbar (💾 ↩ ↪ ▶ ⏹ 🎬 🔨), glyph tabs (▤ ▦ </> ◷ ⛓ ⚙), hierarchy type glyphs (◆ mesh, ▣ sprite, ▲ terrain, ◉ rigged, ƒ script…), texture thumbnails in Assets.
+- **PBR texture maps**: Normal / Roughness / Metallic map slots per material (derivative-based normal perturbation, REPEAT wrap, mipmaps + anisotropy). Inspector texture spinners for all four maps.
+- **Full glTF scene import**: node hierarchy transforms applied, all primitives/meshes merged, quantized (normalized integer) attributes decoded, non-indexed primitives handled.
+- **Project ZIP**: Build panel → *Export project (.zip)* packs project + all assets (textures/scripts/models incl. GLB) into one archive; *Import project (.zip)* restores everything. Small readable project.east.json inside; assets as real files.
+
 ## What works today (v0.1)
 
 The editor (landscape, touch-first):

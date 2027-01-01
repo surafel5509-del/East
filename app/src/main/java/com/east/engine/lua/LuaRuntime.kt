@@ -26,6 +26,7 @@ class LuaRuntime(val objectName: String) {
     var rayName: String = ""
     var keysCsv: String = ""
     var namesCsv: String = ""
+    var objectsCsv: String = ""
 
     init {
         if (!libLoaded) { handle = 0; loaded = false }
@@ -50,7 +51,7 @@ class LuaRuntime(val objectName: String) {
     fun update(dt: Float, position: Vec3, rotation: Vec3): Boolean {
         if (!loaded) return false
         val tr = floatArrayOf(position.x, position.y, position.z, rotation.x, rotation.y, rotation.z)
-        val ok = nativeCallUpdate(handle, dt, tr, axisH, axisV, grounded, rayHit, rayDist, rayName, keysCsv, namesCsv)
+        val ok = nativeCallUpdate(handle, dt, tr, axisH, axisV, grounded, rayHit, rayDist, rayName, keysCsv, namesCsv, objectsCsv)
         position.x = tr[0]; position.y = tr[1]; position.z = tr[2]
         rotation.x = tr[3]; rotation.y = tr[4]; rotation.z = tr[5]
         if (!ok) lastError = nativeGetError(handle)
@@ -123,7 +124,7 @@ class LuaRuntime(val objectName: String) {
     private external fun nativeCallStart(handle: Long): Boolean
     private external fun nativeCallUpdate(
         handle: Long, dt: Float, transform6: FloatArray, axisH: Float, axisV: Float,
-        grounded: Boolean, rayHit: Boolean, rayDist: Float, rayName: String, keysCsv: String, namesCsv: String
+        grounded: Boolean, rayHit: Boolean, rayDist: Float, rayName: String, keysCsv: String, namesCsv: String, objectsCsv: String
     ): Boolean
     private external fun nativeCallCollision(handle: Long, otherName: String): Boolean
     private external fun nativeGetLogs(handle: Long): String

@@ -64,6 +64,12 @@ class Runtime(
     private val skeletalDurations = HashMap<String, Float>()
     private val skeletalClipDurations = HashMap<String, Map<String, Float>>()
     val animEvaluators = HashMap<String, AnimMachineEvaluator>()
+    private val luaErrSeen = HashMap<String, String>()
+    private fun logLuaError(objId: String, objName: String, msg: String) {
+        if (luaErrSeen[objId] == msg) return
+        luaErrSeen[objId] = msg
+        onLog("error", "[$objName] $msg")
+    }
     var playing = false; var paused = false
     var time = 0f
     var axisH = 0f; var axisV = 0f
@@ -139,7 +145,7 @@ class Runtime(
                 }
             }
         }
-        luaStates.clear(); vsEngines.clear(); particlePools.clear(); navIndex.clear(); animBase.clear(); animBaseScale.clear()
+        luaStates.clear(); vsEngines.clear(); particlePools.clear(); navIndex.clear(); animBase.clear(); animBaseScale.clear(); luaErrSeen.clear()
         startedLua = false
         time = 0f; paused = false; playing = true
         // Lua states for scripted objects.
@@ -208,6 +214,7 @@ class Runtime(
         stepSkeletal(dt)
 
         // 3) Lua Update per scripted object.
+        val objectsCsvNow = if (luaStates.isNotEmpty()) buildObjectsCsv(sc) else ""
         for (o in sc.objects.toList()) {
             val rt = luaStates[o.id] ?: continue
             if (!o.active) continue
@@ -218,8 +225,10 @@ class Runtime(
             rt.grounded = physics.isGrounded(o)
             rt.rayHit = hit != null; rt.rayDist = hit?.dist ?: 100f; rt.rayName = hit?.obj?.name ?: ""
             rt.keysCsv = keysCsv; rt.namesCsv = namesCsv
+            rt.objectsCsv = objectsCsvNow
             if (!rt.update(dt, o.transform.position, o.transform.rotation)) {
-                onLog("error", "[${o.name}] ${rt.lastError}")
+                // A runtime error disables this script (prevents per-frame error spam).
+                onLog("error", "[${o.name}] Lua error (script disabled): ${rt.lastError}")
                 luaStates.remove(o.id); rt.close(); continue
             }
             rt.drainLogs().forEach { onLog("lua", "[${o.name}] $it") }
@@ -261,7 +270,7 @@ class Runtime(
             val self = sc.find(ev.selfId) ?: continue
             val rt = luaStates[ev.selfId]
             if (rt != null) {
-                if (!rt.collision(ev.otherName)) onLog("error", "[${self.name}] ${rt.lastError}")
+                if (!rt.collision(ev.otherName)) logLuaError(self.id, self.name, rt.lastError)
                 rt.drainLogs().forEach { onLog("lua", "[${self.name}] $it") }
             }
             vsEngines[ev.selfId]?.let { eng ->
@@ -455,6 +464,15 @@ class Runtime(
                 sk.blendLeft -= dt
                 if (sk.blendLeft <= 0f) { sk.blendLeft = 0f; sk.fromClip = ""; sk.blendTotal = 0f }
             }
+        }
+    }
+
+    /** "name:x,y,z;..." snapshot for Lua Object.GetPosition (built once per frame). */
+    private fun buildObjectsCsv(sc: Scene): String {
+        fun san(n: String): String = n.replace(',', '_').replace(';', '_').replace(':', '_')
+        return sc.objects.joinToString(";") { o ->
+            val p = o.transform.position
+            "${san(o.name)}:${p.x},${p.y},${p.z}"
         }
     }
 

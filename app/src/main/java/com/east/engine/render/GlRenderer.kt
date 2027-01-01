@@ -367,6 +367,10 @@ class GlRenderer(
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            try { // anisotropic filtering (GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE)
+                val maxAniso = IntArray(1); GLES30.glGetIntegerv(0x84FE, maxAniso, 0)
+                GLES30.glTexParameterf(GLES30.GL_TEXTURE_2D, 0x84FE, minOf(8, maxOf(1, maxAniso[0])).toFloat())
+            } catch (e: Exception) { /* extension unsupported: trilinear only */ }
             android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
             bmp.recycle()
@@ -536,6 +540,10 @@ class GlRenderer(
                 ShaderKind.CUSTOM -> { val cp = customProgram(mat.customFragment); if (cp != 0) cp else progMain }
                 else -> progMain
             }
+            val pbrMaps = useProg == progMain || useProg == progSkin
+            val norTex = if (pbrMaps) textureFor(mat.normalAssetId, project) else 0
+            val rghTex = if (pbrMaps) textureFor(mat.roughnessAssetId, project) else 0
+            val metTex = if (pbrMaps) textureFor(mat.metallicAssetId, project) else 0
             if (skBundle != null && progSkin != 0) {
                 uploadBones(progSkin, skinMats(skBundle, o.skeletal!!), boneLocs)
             }
@@ -557,6 +565,9 @@ class GlRenderer(
             set3a(useProg, "uEmission", emi[0] * mat.emissionIntensity, emi[1] * mat.emissionIntensity, emi[2] * mat.emissionIntensity)
             set1(useProg, "uMetallic", mat.metallic); set1(useProg, "uRoughness", mat.roughness.coerceIn(0.03f, 1f))
             set1(useProg, "uUseTexture", if (texId != 0) 1f else 0f)
+            set1(useProg, "uUseNormal", if (norTex != 0) 1f else 0f)
+            set1(useProg, "uUseRough", if (rghTex != 0) 1f else 0f)
+            set1(useProg, "uUseMetal", if (metTex != 0) 1f else 0f)
             set1(useProg, "uTime", timeSec)
             set3(useProg, "uCamPos", camEye)
             set3(useProg, "uSunDir", sunDir); set3(useProg, "uSunColor", sunColor); set1(useProg, "uSunIntensity", sunIntensity)
@@ -574,6 +585,9 @@ class GlRenderer(
             set1(useProg, "uEnvIntensity", mat.envIntensity)
             // textures
             if (texId != 0) { GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId); set1i(useProg, "uTexture", 0) }
+            if (norTex != 0) { GLES30.glActiveTexture(GLES30.GL_TEXTURE2); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, norTex); set1i(useProg, "uNormalTex", 2) }
+            if (rghTex != 0) { GLES30.glActiveTexture(GLES30.GL_TEXTURE3); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, rghTex); set1i(useProg, "uRoughTex", 3) }
+            if (metTex != 0) { GLES30.glActiveTexture(GLES30.GL_TEXTURE4); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metTex); set1i(useProg, "uMetalTex", 4) }
             set1(useProg, "uShadowsOn", if (shadowTex != 0 && shadowSizeReq > 0) 1f else 0f)
             if (shadowTex != 0) { GLES30.glActiveTexture(GLES30.GL_TEXTURE1); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex); set1i(useProg, "uShadowMap", 1) }
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -872,6 +886,8 @@ uniform float uAmbient; uniform float uFogDensity; uniform vec3 uFogColor; unifo
 uniform vec3 uPointPos[4]; uniform vec3 uPointColor[4]; uniform float uPointRange[4]; uniform int uPointCount;
 uniform vec3 uSpotDir[4]; uniform float uSpotCos[4]; uniform float uEnvIntensity;
 uniform sampler2D uTexture; uniform float uUseTexture;
+uniform sampler2D uNormalTex; uniform sampler2D uRoughTex; uniform sampler2D uMetalTex;
+uniform float uUseNormal; uniform float uUseRough; uniform float uUseMetal;
 uniform sampler2D uShadowMap; uniform float uShadowsOn;
 out vec4 fragColor;
 float shadowFactor(vec4 lp){
@@ -907,15 +923,28 @@ vec3 brdf(vec3 L, vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, 
   return (kD*albedo/3.14159 + spec) * radiance * NdotL;
 }
 vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
+vec3 perturbNormal(vec3 N, vec3 pos, vec2 uv, vec3 mapN){
+  vec3 q0 = dFdx(pos); vec3 q1 = dFdy(pos);
+  vec2 st0 = dFdx(uv); vec2 st1 = dFdy(uv);
+  vec3 S = normalize(q0 * st1.t - q1 * st0.t);
+  vec3 T = normalize(-q0 * st1.s + q1 * st0.s);
+  vec3 Nt = normalize(N);
+  vec3 tangent = normalize(T - Nt * dot(Nt, T));
+  vec3 bitan = normalize(cross(Nt, tangent));
+  return normalize(tangent * mapN.x + bitan * mapN.y + Nt * mapN.z);
+}
 void main(){
   vec3 albedo = uAlbedo;
   if(uUseTexture > 0.5){ vec4 t = texture(uTexture, vUv); albedo *= t.rgb; }
   vec3 N = normalize(vNormal);
+  if(uUseNormal > 0.5){ vec3 mapN = texture(uNormalTex, vUv).rgb * 2.0 - 1.0; N = perturbNormal(N, vWorld, vUv, mapN); }
+  float roughnessF = uRoughness; if(uUseRough > 0.5) roughnessF *= texture(uRoughTex, vUv).g;
+  float metallicF = uMetallic; if(uUseMetal > 0.5) metallicF *= texture(uMetalTex, vUv).b;
   vec3 V = normalize(uCamPos - vWorld);
   vec3 col = albedo * mix(uFogColor, uSkyColor, N.y*0.5+0.5) * uAmbient * 0.55;
   vec3 L = normalize(-uSunDir);
   float sh = shadowFactor(vLightPos);
-  col += brdf(L, N, V, albedo, uMetallic, uRoughness, uSunColor * uSunIntensity * sh);
+  col += brdf(L, N, V, albedo, metallicF, roughnessF, uSunColor * uSunIntensity * sh);
   for(int i=0;i<4;i++){
     if(i >= uPointCount) break;
     vec3 toP = uPointPos[i] - vWorld;
@@ -925,12 +954,12 @@ void main(){
       float ca = dot(normalize(vWorld - uPointPos[i]), uSpotDir[i]);
       att *= smoothstep(uSpotCos[i], uSpotCos[i] + 0.08, ca);
     }
-    col += brdf(normalize(toP), N, V, albedo, uMetallic, uRoughness, uPointColor[i] * att * 6.0);
+    col += brdf(normalize(toP), N, V, albedo, metallicF, roughnessF, uPointColor[i] * att * 6.0);
   }
   vec3 refl = reflect(-V, N);
   vec3 skyRef = mix(uFogColor, uSkyColor, clamp(refl.y*0.5+0.5, 0.0, 1.0));
   float fres = pow(1.0 - max(dot(N,V),0.0), 5.0);
-  col += skyRef * uEnvIntensity * mix(vec3(0.08), albedo, uMetallic) * (0.25 + 0.75*fres) * (1.0 - uRoughness*0.55) * 2.0;
+  col += skyRef * uEnvIntensity * mix(vec3(0.08), albedo, metallicF) * (0.25 + 0.75*fres) * (1.0 - roughnessF*0.55) * 2.0;
   col += uEmission * albedo + uEmission;
   float distC = length(uCamPos - vWorld);
   float fogF = 1.0 - exp(-uFogDensity*uFogDensity*distC*distC*30.0);

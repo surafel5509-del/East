@@ -121,3 +121,14 @@ With an AnimMachine component, `Anim.Play` requests a state and transitions
 declared in the machine supply the crossfade duration. Without a machine,
 `Anim.Play` switches the Skeletal clip directly. Visual scripting has
 matching ANIM_PLAY / ANIM_SET_PARAM / ANIM_SPEED nodes.
+
+
+## Object (cross-object queries)
+```lua
+local x, y, z = Object.GetPosition("Player")  -- nil if no such object
+Object.Translate("Coin", 0, 5, 0)             -- move another object
+```
+`Transform.GetPosition()` returns three numbers (x, y, z) — use
+`local x, y, z = Transform.GetPosition()`. If `Update` throws an error the
+script is disabled after one console message (fix the error and press Play
+again). Run **Check** in the Script tab to validate syntax before playing.

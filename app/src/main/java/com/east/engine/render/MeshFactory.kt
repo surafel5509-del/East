@@ -319,58 +319,135 @@ object MeshFactory {
         }
         val bufferViews = root["bufferViews"].asList()
         val accessors = root["accessors"].asList()
-        fun accessorFloats(idx: Int): FloatArray {
+        fun compSize(comp: Int) = when (comp) { 5126 -> 4; 5125 -> 4; 5123 -> 2; 5122 -> 2; 5121 -> 1; 5120 -> 1; else -> 4 }
+        fun compCount(type: String) = when (type) {
+            "SCALAR" -> 1; "VEC2" -> 2; "VEC3" -> 3; "VEC4" -> 4
+            "MAT2" -> 4; "MAT3" -> 9; "MAT4" -> 16; else -> 3
+        }
+        fun readRaw(idx: Int, normalize: Boolean): FloatArray {
             val acc = accessors[idx].asMap()
-            val bv = bufferViews[acc["bufferView"].asInt()].asMap()
+            val bvIdx = acc["bufferView"].asInt(-1)
+            if (bvIdx < 0) throw IllegalArgumentException("glTF: sparse accessors unsupported")
+            val bv = bufferViews[bvIdx].asMap()
             val bytes = bufferBytes(bv["buffer"].asInt())
-            val offset = (bv["byteOffset"].asInt(0) + acc["byteOffset"].asInt(0))
+            val comp = acc["componentType"].asInt(5126)
+            val comps = compCount(acc["type"].asString())
             val count = acc["count"].asInt()
-            val type = acc["type"].asString()
-            val comp = acc["componentType"].asInt()
-            val comps = when (type) { "SCALAR" -> 1; "VEC2" -> 2; "VEC3" -> 3; "VEC4" -> 4; else -> 3 }
-            val stride = bv["byteStride"].asInt(comps * 4)
-            val out = FloatArray(count * comps)
+            val base = bv["byteOffset"].asInt(0) + acc["byteOffset"].asInt(0)
+            val stride = bv["byteStride"].asInt(comps * compSize(comp))
             val view = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val out = FloatArray(count * comps)
             for (i in 0 until count) for (c in 0 until comps) {
-                val at = offset + i * stride + c * (if (comp == 5126) 4 else 2)
-                out[i * comps + c] = when (comp) {
+                val at = base + i * stride + c * compSize(comp)
+                var v = when (comp) {
                     5126 -> view.getFloat(at)
-                    5123 -> ((view.getShort(at).toInt() and 0xFFFF).toFloat() / 65535f)
-                    5121 -> ((view.get(at).toInt() and 0xFF).toFloat() / 255f)
+                    5125 -> view.getInt(at).toLong().and(0xFFFFFFFFL).toFloat()
+                    5123 -> (view.getShort(at).toInt() and 0xFFFF).toFloat()
+                    5122 -> view.getShort(at).toInt().toFloat()
+                    5121 -> (view.get(at).toInt() and 0xFF).toFloat()
+                    5120 -> view.get(at).toInt().toFloat()
                     else -> view.getFloat(at)
                 }
+                if (normalize) {
+                    v = when (comp) {
+                        5121 -> v / 255f
+                        5123 -> v / 65535f
+                        5120 -> (v / 127f).coerceIn(-1f, 1f)
+                        5122 -> (v / 32767f).coerceIn(-1f, 1f)
+                        else -> v
+                    }
+                }
+                out[i * comps + c] = v
             }
             return out
         }
+        fun accessorFloats(idx: Int): FloatArray = readRaw(idx, accessors[idx].asMap()["normalized"].asBool(false))
         fun accessorInts(idx: Int): IntArray {
-            val acc = accessors[idx].asMap()
-            val bv = bufferViews[acc["bufferView"].asInt()].asMap()
-            val bytes = bufferBytes(bv["buffer"].asInt())
-            val offset = (bv["byteOffset"].asInt(0) + acc["byteOffset"].asInt(0))
-            val count = acc["count"].asInt()
-            val comp = acc["componentType"].asInt()
-            val view = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            return IntArray(count) { i ->
-                when (comp) {
-                    5125 -> view.getInt(offset + i * 4)
-                    5123 -> view.getShort(offset + i * 2).toInt() and 0xFFFF
-                    5121 -> view.get(offset + i).toInt() and 0xFF
-                    else -> i
-                }
-            }
+            val raw = readRaw(idx, false)
+            return IntArray(raw.size) { raw[it].toInt() }
         }
+
+        // ---- Scene walk: accumulate node transforms, collect (mesh, matrix). ----
+        val nodes = root["nodes"].asList()
         val meshes = root["meshes"].asList()
         if (meshes.isEmpty()) throw IllegalArgumentException("glTF: no meshes")
-        val prim = meshes[0].asMap()["primitives"].asList().firstOrNull()?.asMap()
-            ?: throw IllegalArgumentException("glTF: first mesh has no primitives")
-        val attrs = prim["attributes"].asMap()
-        val posIdx = attrs["POSITION"].asInt(-1)
-        if (posIdx < 0) throw IllegalArgumentException("glTF: no POSITION attribute")
-        val positions = accessorFloats(posIdx)
-        val normals = if (attrs.containsKey("NORMAL")) accessorFloats(attrs["NORMAL"].asInt()) else FloatArray(positions.size) { 0f }
-        val uvs = if (attrs.containsKey("TEXCOORD_0")) accessorFloats(attrs["TEXCOORD_0"].asInt()) else FloatArray(positions.size / 3 * 2)
-        val indices = prim["indices"]?.let { accessorInts(it.asInt()) }
-        return MeshData(positions, normals, uvs, indices)
+        fun nodeMatrix(nIdx: Int): FloatArray {
+            val n = nodes.getOrNull(nIdx)?.asMap() ?: return Mat4.identity()
+            n["matrix"]?.let { mAny ->
+                val m = mAny.asList().map { it.asFloat() }
+                if (m.size == 16) return m.toFloatArray()
+            }
+            val t = n["translation"].asList().map { it.asFloat() }
+            val pos = if (t.size >= 3) Vec3(t[0], t[1], t[2]) else Vec3(0f, 0f, 0f)
+            val r = n["rotation"].asList().map { it.asFloat() }
+            val quat = if (r.size >= 4) floatArrayOf(r[0], r[1], r[2], r[3]) else floatArrayOf(0f, 0f, 0f, 1f)
+            val sc = n["scale"].asList().map { it.asFloat() }
+            val scl = if (sc.size >= 3) Vec3(sc[0], sc[1], sc[2]) else Vec3(1f, 1f, 1f)
+            return Mat4.fromQuatTRS(pos, quat, scl)
+        }
+        val placements = mutableListOf<Pair<Int, FloatArray>>()
+        fun walk(nIdx: Int, parent: FloatArray, depth: Int) {
+            if (depth > 64) return
+            val n = nodes.getOrNull(nIdx)?.asMap() ?: return
+            val world = Mat4.multiply(parent, nodeMatrix(nIdx))
+            if (n.containsKey("mesh")) placements.add(n["mesh"].asInt(0) to world)
+            for (cAny in n["children"].asList()) walk(cAny.asInt(), world, depth + 1)
+        }
+        val scenes = root["scenes"].asList()
+        val sceneIdx = root["scene"].asInt(0)
+        val roots = scenes.getOrNull(sceneIdx)?.asMap()?.get("nodes").asList()
+        if (roots.isNotEmpty() && nodes.isNotEmpty()) {
+            for (r in roots) walk(r.asInt(), Mat4.identity(), 0)
+        }
+        if (placements.isEmpty()) {
+            // No usable scene graph: place every mesh at the origin.
+            for (i in meshes.indices) placements.add(i to Mat4.identity())
+        }
+
+        // ---- Merge all triangle primitives with their world transforms. ----
+        val posOut = mutableListOf<Float>()
+        val norOut = mutableListOf<Float>()
+        val uvOut = mutableListOf<Float>()
+        val idxOut = mutableListOf<Int>()
+        var anyNormalMissing = false
+        for ((meshIdx, mat) in placements) {
+            val prims = meshes.getOrNull(meshIdx)?.asMap()?.get("primitives").asList() ?: continue
+            for (primAny in prims) {
+                val prim = primAny.asMap()
+                if (prim["mode"].asInt(4) != 4) continue // triangles only
+                val attrs = prim["attributes"].asMap()
+                val posIdx = attrs["POSITION"].asInt(-1)
+                if (posIdx < 0) continue
+                val positions = accessorFloats(posIdx)
+                val vCount = positions.size / 3
+                val normals = if (attrs.containsKey("NORMAL")) accessorFloats(attrs["NORMAL"].asInt()) else null
+                if (normals == null) anyNormalMissing = true
+                val uvs = if (attrs.containsKey("TEXCOORD_0")) accessorFloats(attrs["TEXCOORD_0"].asInt()) else FloatArray(vCount * 2)
+                val indices = prim["indices"]?.let { accessorInts(it.asInt()) } ?: IntArray(vCount) { it }
+                val base = posOut.size / 3
+                val m = mat
+                for (v in 0 until vCount) {
+                    val tp = Mat4.transformPoint(m, Vec3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]))
+                    posOut.addAll(listOf(tp.x, tp.y, tp.z))
+                    if (normals != null) {
+                        val nx = normals[v * 3]; val ny = normals[v * 3 + 1]; val nz = normals[v * 3 + 2]
+                        var tx = m[0] * nx + m[4] * ny + m[8] * nz
+                        var ty = m[1] * nx + m[5] * ny + m[9] * nz
+                        var tz = m[2] * nx + m[6] * ny + m[10] * nz
+                        val l = sqrt(tx * tx + ty * ty + tz * tz)
+                        if (l > 1e-9f) { tx /= l; ty /= l; tz /= l }
+                        norOut.addAll(listOf(tx, ty, tz))
+                    } else norOut.addAll(listOf(0f, 1f, 0f))
+                    uvOut.addAll(listOf(uvs.getOrElse(v * 2) { 0f }, uvs.getOrElse(v * 2 + 1) { 0f }))
+                }
+                for (ix in indices) idxOut.add(base + ix)
+            }
+        }
+        if (posOut.isEmpty()) throw IllegalArgumentException("glTF: no triangle primitives with POSITION found")
+        val posArr = posOut.toFloatArray()
+        val idxArr = idxOut.toIntArray()
+        val norArr = if (anyNormalMissing) computeNormals(posArr, idxArr) else norOut.toFloatArray()
+        return MeshData(posArr, norArr, uvOut.toFloatArray(), idxArr)
     }
 
     /* ---------------- Skeletal import (glTF skins + animations) ---------------- */

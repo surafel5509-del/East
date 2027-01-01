@@ -1,5 +1,11 @@
 # EAST Roadmap (honest status)
 
+## Done in v0.5
+- Script system: bridge callback stack bug fixed (Update/OnCollisionEnter now execute), error throttling, Object.GetPosition API.
+- Full script editor tab (gutter, highlighting, templates, .lua assets, attach).
+- PBR normal/roughness/metallic texture maps + anisotropy; glTF scene-graph import (transforms, merged primitives, quantized accessors).
+- Project ZIP export/import; UI iconography pass; texture thumbnails.
+
 ## Done in v0.4
 - Animation state machines (states/transitions/params, exit-time + condition guards), pose crossfade blending, CUBICSPLINE Hermite sampling.
 - Lua Anim API (Play/SetFloat/SetSpeed/Pause/Resume) + visual-script ANIM_* nodes.
@@ -31,7 +37,7 @@
 - Project templates (3D sandbox, 2D platformer), `.east.json` export/import,
   standalone Player activity, CI-built APK.
 
-## Next (v0.5 — not shipped yet)
+## Next (v0.6 — not shipped yet)
 - Skeletal editor posing (bone gizmos), animation layers/avatar masks, root-motion extraction.
 - Second shadow-casting light (spot shadow map), texture compression pipeline.
 - GPU particle instancing, texture compression (KTX2), more shadow-casting lights.

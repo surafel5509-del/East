@@ -29,7 +29,10 @@ data class MaterialDef(
     var textureAssetId: String? = null,
     var shader: ShaderKind = ShaderKind.PBR,
     var envIntensity: Float = 0.6f,
-    var customFragment: String = ""
+    var customFragment: String = "",
+    var normalAssetId: String? = null,     // tangent-space normal map (PBR)
+    var roughnessAssetId: String? = null,  // G channel multiplies roughness
+    var metallicAssetId: String? = null    // B channel multiplies metallic
 )
 
 data class SpriteDef(
@@ -417,7 +420,8 @@ fun materialToMap(m: MaterialDef): Map<String, Any?> = linkedMapOf(
     "color" to m.color, "metallic" to m.metallic.toDouble(), "roughness" to m.roughness.toDouble(),
     "emission" to m.emission, "emissionIntensity" to m.emissionIntensity.toDouble(),
     "textureAssetId" to m.textureAssetId, "shader" to m.shader.name,
-    "envIntensity" to m.envIntensity.toDouble(), "customFragment" to m.customFragment
+    "envIntensity" to m.envIntensity.toDouble(), "customFragment" to m.customFragment,
+    "normalAssetId" to m.normalAssetId, "roughnessAssetId" to m.roughnessAssetId, "metallicAssetId" to m.metallicAssetId
 )
 fun materialFromMap(m: Map<String, Any?>) = MaterialDef(
     color = m["color"].asString("#8fb8dd"), metallic = m["metallic"].asFloat(0.1f), roughness = m["roughness"].asFloat(0.65f),
@@ -425,7 +429,10 @@ fun materialFromMap(m: Map<String, Any?>) = MaterialDef(
     textureAssetId = m["textureAssetId"] as? String,
     shader = runCatching { ShaderKind.valueOf(m["shader"].asString("PBR")) }.getOrDefault(ShaderKind.PBR),
     envIntensity = m["envIntensity"].asFloat(0.6f),
-    customFragment = m["customFragment"].asString()
+    customFragment = m["customFragment"].asString(),
+    normalAssetId = (m["normalAssetId"] as? String)?.ifEmpty { null },
+    roughnessAssetId = (m["roughnessAssetId"] as? String)?.ifEmpty { null },
+    metallicAssetId = (m["metallicAssetId"] as? String)?.ifEmpty { null }
 )
 
 fun objectToMap(o: GameObject): Map<String, Any?> {

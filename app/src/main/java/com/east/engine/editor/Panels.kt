@@ -13,6 +13,7 @@ import com.east.engine.model.*
 
 interface PanelCallbacks {
     fun onOpenNodes() {}
+    fun onOpenScriptEditor() {}
     fun onChanged(pushUndo: Boolean = true)
     fun onSelect(id: String?)
     fun onDuplicate(id: String)
@@ -177,7 +178,19 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
             val rowBtn = row()
             rowBtn.setBackgroundColor(if (o.id == selectedId) Color.parseColor("#24506b") else Color.TRANSPARENT)
             val indent = "    ".repeat(depth)
-            val tv = label((if (o.active) "" else "(off) ") + indent + o.name + tags(o), 11f,
+            val glyph = when {
+                o.skeletal != null -> "\u25C9 "
+                o.terrain != null -> "\u25B2 "
+                o.tilemap != null -> "\u25A6 "
+                o.sprite != null -> "\u25A3 "
+                o.mesh != null -> "\u25C6 "
+                o.light != null -> "\u2600 "
+                o.camera != null -> "\u25CE "
+                o.ui != null -> "\u25AD "
+                o.script != null -> "\u0192 "
+                else -> "\u2022 "
+            }
+            val tv = label(glyph + (if (o.active) "" else "(off) ") + indent + o.name + tags(o), 11f,
                 if (o.id == selectedId) Color.WHITE else Color.parseColor("#dbe7f3"))
             tv.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             rowBtn.addView(tv)
@@ -265,6 +278,9 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
             sliderRow(b, "Emission I", m.emissionIntensity, 0f, 3f) { m.emissionIntensity = it }
             spinnerRow(b, "Shader", ShaderKind.values().toList(), ShaderKind.values().indexOf(m.shader), { it.name }) { m.shader = it }
             textureSpinner(b, "Albedo tex", m.textureAssetId, project) { m.textureAssetId = it }
+            textureSpinner(b, "Normal map", m.normalAssetId, project) { m.normalAssetId = it }
+            textureSpinner(b, "Roughness map", m.roughnessAssetId, project) { m.roughnessAssetId = it }
+            textureSpinner(b, "Metallic map", m.metallicAssetId, project) { m.metallicAssetId = it }
             sliderRow(b, "Sky reflection", m.envIntensity, 0f, 2f) { m.envIntensity = it }
             switchRow(b, "LOD enabled", mesh.lodEnabled) { mesh.lodEnabled = it }
             numFieldRow(b, "LOD distance", mesh.lodDistance) { mesh.lodDistance = it }
@@ -329,6 +345,7 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
                     rt.close()
                 }
             })
+            r.addView(smallBtn("Open Script Editor") { cb.onOpenScriptEditor() })
             r.addView(smallBtn("Clear") { code.setText(""); script.source = ""; code.tag = ""; cb.onChanged() })
             b.addView(r)
             b.addView(label("Start() / Update(dt) / OnCollisionEnter(name)\nAPI: Transform, Input, Physics, Rigidbody, Audio, GameObject, Scene", 9f, Color.parseColor("#7f95ab")))
@@ -648,12 +665,18 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
 
     companion object {
         @Volatile var tilePaintBrush = 1
-        const val DEFAULT_LUA = """-- EAST Lua script (Start / Update / OnCollisionEnter)
+        const val DEFAULT_LUA = """-- EAST Lua script
+-- Start() runs once at Play. Update(dt) runs every frame.
+-- OnCollisionEnter(otherName) fires on new physics contacts.
+-- Full editor with templates: bottom tab "Script".
 function Start()
   print("Hello from " .. GameObject.SelfName() .. "!")
 end
 
 function Update(dt)
+  local h = Input.GetAxis("Horizontal")
+  local v = Input.GetAxis("Vertical")
+  Transform.Translate(h * 3 * dt, 0, -v * 3 * dt)
 end
 """
     }

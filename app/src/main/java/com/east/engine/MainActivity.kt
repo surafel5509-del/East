@@ -2,6 +2,7 @@ package com.east.engine
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -61,6 +62,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buildScrollView: ScrollView
     private lateinit var nodesScrollView: ScrollView
     private lateinit var nodeEditor: com.east.engine.editor.NodeGraphEditor
+    private lateinit var scriptScrollView: ScrollView
+    private lateinit var scriptEdit: EditText
+    private lateinit var scriptGutter: TextView
+    private lateinit var scriptFilesBox: LinearLayout
+    private lateinit var scriptTargetLabel: TextView
+    private lateinit var scriptStatusLabel: TextView
+    private var scriptTargetObjId: String? = null
+    private var scriptTargetAssetId: String? = null
+    private var scriptLoading: Boolean = false
+    private var pendingZipBytes: ByteArray? = null
     private lateinit var profilerText: TextView
     private lateinit var buildBox: LinearLayout
     private lateinit var bottomPanel: LinearLayout
@@ -108,9 +119,26 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) { log("error", "Export failed: ${e.message}") }
         }
     }
+    private val zipExportLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        if (uri != null) {
+            val bytes = pendingZipBytes
+            try {
+                if (bytes == null) throw IllegalArgumentException("nothing to export")
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                log("ok", "Exported project ZIP (${bytes.size} bytes) to ${uri.lastPathSegment}")
+            } catch (e: Exception) { log("error", "ZIP export failed: ${e.message}") }
+            pendingZipBytes = null
+        }
+    }
     private val importLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             try {
+                if (pendingAssetKind == "projectzip") {
+                    val zipBytes = contentResolver.openInputStream(uri)?.readBytes() ?: throw IllegalArgumentException("empty file")
+                    val res = com.east.engine.model.ProjectZip.import(zipBytes)
+                    loadProject(res.project, recordUndo = true)
+                    log("ok", "Imported project '${res.project.name}' from ZIP (${res.restoredAssets} assets restored, ${res.missingAssets} missing)")
+                } else {
                 val text = contentResolver.openInputStream(uri)?.readBytes()?.toString(Charsets.UTF_8) ?: throw IllegalArgumentException("empty file")
                 if (pendingAssetKind == "project") {
                     val p = Project.fromJson(text)
@@ -136,6 +164,7 @@ class MainActivity : AppCompatActivity() {
                     project.assets.add(asset)
                     log("ok", "Imported asset ${asset.name} (${asset.kind}) — assign it in the Inspector")
                     recordChange(force = true); refreshAssets()
+                }
                 }
             } catch (e: Exception) { log("error", "Import failed: ${e.message}") }
         }
@@ -203,20 +232,20 @@ class MainActivity : AppCompatActivity() {
         val logo = smallLabel("EAST", 13f, "#2f9e8f"); logo.setTypeface(Typeface.DEFAULT_BOLD)
         toolbar.addView(logo)
         projectNameLabel = smallLabel(project.name, 11f, "#ffffff"); toolbar.addView(projectNameLabel)
-        toolbar.addView(mkBtn("Save") { saveInternal(); log("ok", "Project saved") })
-        toolbar.addView(mkBtn("Undo") { undo() })
-        toolbar.addView(mkBtn("Redo") { redo() })
+        toolbar.addView(mkBtn("💾 Save") { saveInternal(); log("ok", "Project saved") })
+        toolbar.addView(mkBtn("↩ Undo") { undo() })
+        toolbar.addView(mkBtn("↪ Redo") { redo() })
         btnPlayPause = mkBtn("▶ Play") { togglePlay() }; toolbar.addView(btnPlayPause)
         toolbar.addView(mkBtn("⏹") { stopPlay() })
         btnMode2D = mkBtn("2D") { showMode(true) }; btnMode3D = mkBtn("3D") { showMode(false) }
         toolbar.addView(btnMode2D); toolbar.addView(btnMode3D)
-        btnTool = mkBtn("Tool: Hand") { showToolMenu() }; toolbar.addView(btnTool)
+        btnTool = mkBtn("🧰 Tool: Hand") { showToolMenu() }; toolbar.addView(btnTool)
         toolbar.addView(mkBtn("+ Object") { showAddObjectMenu(it) })
-        toolbar.addView(mkBtn("Scenes") { showScenesMenu(it) })
+        toolbar.addView(mkBtn("🎬 Scenes") { showScenesMenu(it) })
         toolbar.addView(mkBtn("◀ Panels") { leftPanel.visibility = if (leftPanel.visibility == View.GONE) View.VISIBLE else View.GONE })
         toolbar.addView(mkBtn("Panels ▶") { rightPanel.visibility = if (rightPanel.visibility == View.GONE) View.VISIBLE else View.GONE })
         toolbar.addView(mkBtn("Bottom") { bottomPanel.visibility = if (bottomPanel.visibility == View.GONE) View.VISIBLE else View.GONE })
-        toolbar.addView(mkBtn("Build") { bottomPanel.visibility = View.VISIBLE; showBottomTab("build") })
+        toolbar.addView(mkBtn("🔨 Build") { bottomPanel.visibility = View.VISIBLE; showBottomTab("build") })
         toolbarScroll.addView(toolbar)
         root.addView(toolbarScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
@@ -287,7 +316,7 @@ class MainActivity : AppCompatActivity() {
         bottomPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col("#101c29")) }
         val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(col("#16222f")) }
         tabRow.addView(smallLabel("⌄", 11f))
-        for ((tab, title) in listOf("console" to "Console", "assets" to "Assets", "profiler" to "Profiler", "nodes" to "Nodes", "build" to "Build / Settings")) {
+        for ((tab, title) in listOf("console" to "▤ Console", "assets" to "▦ Assets", "script" to "</> Script", "profiler" to "◷ Profiler", "nodes" to "⛓ Nodes", "build" to "⚙ Build / Settings")) {
             tabRow.addView(mkBtn(title) { showBottomTab(tab) })
         }
         tabRow.addView(mkBtn("Clear console") { logLines.clear(); renderConsole() })
@@ -333,6 +362,63 @@ class MainActivity : AppCompatActivity() {
         nodesScrollView.visibility = View.GONE
         bottomPanel.addView(nodesScrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // Full Lua script editor panel: file list + gutter + syntax highlighting.
+        val scriptBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val scriptSide = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col("#16222f")) }
+        scriptSide.layoutParams = LinearLayout.LayoutParams(dp(148), LinearLayout.LayoutParams.MATCH_PARENT)
+        scriptSide.addView(smallLabel("SCRIPTS", 9f, "#8fd8cb"))
+        val sideScroll = ScrollView(this)
+        scriptFilesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sideScroll.addView(scriptFilesBox)
+        scriptSide.addView(sideScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        scriptSide.addView(mkBtn("+ New .lua") { createScriptAsset() })
+        scriptBox.addView(scriptSide)
+
+        val scriptMain = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scriptTools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        scriptTargetLabel = smallLabel("", 10f, "#8fd8cb")
+        scriptTools.addView(scriptTargetLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        scriptTools.addView(mkBtn("✓ Check") { checkScriptEditor() })
+        scriptTools.addView(mkBtn("▤ Templates") { showScriptTemplates(it) })
+        scriptTools.addView(mkBtn("⤓ Attach") { attachScriptAssetToSelected() })
+        scriptMain.addView(scriptTools)
+        val editorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        scriptGutter = TextView(this).apply {
+            textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(col("#5f7a9e"))
+            setPadding(dp(6), dp(6), dp(4), dp(6)); gravity = Gravity.TOP or Gravity.END
+            setBackgroundColor(col("#0d1622"))
+        }
+        scriptEdit = EditText(this).apply {
+            textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(col("#dbe7f3"))
+            setBackgroundColor(col("#101c29")); gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(4), dp(6), dp(6), dp(6))
+            isSingleLine = false; minLines = 8
+            hint = "-- Select a script on the left, or tap + New .lua"
+            setHintTextColor(col("#5f7a9e"))
+        }
+        scriptEdit.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (scriptLoading) return
+                flushScriptEditor(recordUndo = false)
+                updateScriptGutter()
+                com.east.engine.editor.LuaSyntax.highlight(scriptEdit)
+            }
+        })
+        scriptEdit.setOnScrollChangeListener { _, _, scrollY, _, _ -> scriptGutter.scrollTo(0, scrollY) }
+        editorRow.addView(scriptGutter, LinearLayout.LayoutParams(dp(40), LinearLayout.LayoutParams.MATCH_PARENT))
+        editorRow.addView(scriptEdit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        scriptMain.addView(editorRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        scriptStatusLabel = smallLabel("", 9f, "#7f95ab")
+        scriptMain.addView(scriptStatusLabel)
+        scriptBox.addView(scriptMain, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        scriptBox.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(238))
+        scriptScrollView = ScrollView(this)
+        scriptScrollView.addView(scriptBox)
+        scriptScrollView.visibility = View.GONE
+        bottomPanel.addView(scriptScrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
         root.addView(bottomPanel)
 
         // Status bar.
@@ -350,7 +436,18 @@ class MainActivity : AppCompatActivity() {
         profilerScrollView.visibility = if (tab == "profiler") View.VISIBLE else View.GONE
         buildScrollView.visibility = if (tab == "build") View.VISIBLE else View.GONE
         nodesScrollView.visibility = if (tab == "nodes") View.VISIBLE else View.GONE
-        bottomPanel.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, if (tab == "nodes") dp(262) else dp(132))
+        scriptScrollView.visibility = if (tab == "script") View.VISIBLE else View.GONE
+        bottomPanel.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, if (tab == "nodes" || tab == "script") dp(262) else dp(132))
+        if (tab == "script") {
+            flushScriptEditor(recordUndo = false)
+            refreshScriptFiles()
+            if (scriptTargetObjId == null && scriptTargetAssetId == null) {
+                val firstObj = project.active.objects.firstOrNull { it.script != null }
+                if (firstObj != null) selectScriptTarget(objId = firstObj.id)
+                else project.assets.firstOrNull { it.kind == "script" }?.let { selectScriptTarget(assetId = it.id) }
+            }
+            loadScriptIntoEditor()
+        }
         if (tab == "nodes" && ::nodeEditor.isInitialized) {
             nodeEditor.bind(project.active, selectedId?.let { project.active.find(it) })
         }
@@ -553,6 +650,9 @@ class MainActivity : AppCompatActivity() {
             bottomPanel.visibility = View.VISIBLE
             showBottomTab("nodes")
         }
+        override fun onOpenScriptEditor() {
+            openScriptEditorForSelected()
+        }
         override fun onChanged(pushUndo: Boolean) { recordChange(force = pushUndo) }
         override fun onSelect(id: String?) { select(id) }
         override fun onDuplicate(id: String) { duplicateObject(id) }
@@ -572,6 +672,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshAll() {
+        if (::scriptFilesBox.isInitialized) refreshScriptFiles()
         projectNameLabel.text = project.name
         refreshHierarchyAndInspector()
         rebuildUiOverlay()
@@ -780,7 +881,7 @@ class MainActivity : AppCompatActivity() {
                 "Hand (orbit/pan)" -> "hand"; "Move gizmo" -> "move"; "Rotate gizmo" -> "rotate"; "Scale gizmo" -> "scale"
                 "Sculpt terrain \u2191" -> "sculptUp"; "Sculpt terrain \u2193" -> "sculptDown"; else -> "tile"
             }
-            btnTool.text = "Tool: ${tool.replaceFirstChar { it.uppercase() }}"
+            btnTool.text = "🧰 Tool: ${tool.replaceFirstChar { it.uppercase() }}"
             if (tool == "tile") showMode(true)
             updateStatus()
             true
@@ -831,6 +932,7 @@ class MainActivity : AppCompatActivity() {
             log("info", if (runtime.paused) "Paused" else "Resumed")
         } else {
             lastJson = project.toJson() // baseline: Stop restores via Runtime snapshot anyway
+            flushScriptEditor(recordUndo = false)
             runtime.start()
         }
         updatePlayUi()
@@ -973,6 +1075,8 @@ class MainActivity : AppCompatActivity() {
         btnRow(
             "Export .east.json" to { exportLauncher.launch(project.name.replace(Regex("[^A-Za-z0-9 _-]"), "_") + ".east.json") },
             "Export player_project.json" to { exportLauncher.launch("player_project.json") },
+            "Export project (.zip)" to { pendingZipBytes = com.east.engine.model.ProjectZip.export(project); zipExportLauncher.launch(project.name.replace(Regex("[^A-Za-z0-9 _-]"), "_") + ".east.zip") },
+            "Import project (.zip)" to { pendingAssetKind = "projectzip"; importLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
             "Import .east.json" to { pendingAssetKind = "project"; importLauncher.launch(arrayOf("application/json", "text/plain")) },
             "New Project…" to { showNewProjectDialog() }
         )
@@ -1039,6 +1143,153 @@ class MainActivity : AppCompatActivity() {
         buildBox.addView(r)
     }
 
+    /* ---------------- Script editor ---------------- */
+
+    private fun openScriptEditorForSelected() {
+        bottomPanel.visibility = View.VISIBLE
+        val sel = selectedId?.let { project.active.find(it) }
+        if (sel?.script != null) selectScriptTarget(objId = sel.id)
+        showBottomTab("script")
+    }
+
+    private fun selectScriptTarget(objId: String? = null, assetId: String? = null) {
+        flushScriptEditor(recordUndo = true)
+        scriptTargetObjId = objId; scriptTargetAssetId = assetId
+        refreshScriptFiles()
+        loadScriptIntoEditor()
+    }
+
+    private fun scriptTargetSource(): String? =
+        scriptTargetObjId?.let { id -> project.active.find(id)?.script?.source }
+            ?: scriptTargetAssetId?.let { id -> project.assets.firstOrNull { it.id == id }?.text }
+
+    private fun flushScriptEditor(recordUndo: Boolean) {
+        if (!::scriptEdit.isInitialized || scriptLoading) return
+        val text = scriptEdit.text.toString()
+        var changed = false
+        val objId = scriptTargetObjId; val assetId = scriptTargetAssetId
+        if (objId != null) {
+            project.active.find(objId)?.script?.let { sc -> if (sc.source != text) { sc.source = text; changed = true } }
+        } else if (assetId != null) {
+            project.assets.firstOrNull { it.id == assetId }?.let { a -> if (a.text != text) { a.text = text; changed = true } }
+        }
+        if (changed && recordUndo) recordChange(force = true)
+    }
+
+    private fun loadScriptIntoEditor() {
+        if (!::scriptEdit.isInitialized) return
+        scriptLoading = true
+        val src = scriptTargetSource()
+        scriptEdit.setText(src ?: "")
+        scriptEdit.setSelection(0)
+        scriptLoading = false
+        scriptTargetLabel.text = when {
+            scriptTargetObjId != null -> "Object script: " + (project.active.find(scriptTargetObjId!!)?.name ?: "?")
+            scriptTargetAssetId != null -> "Asset: " + (project.assets.firstOrNull { it.id == scriptTargetAssetId }?.name ?: "?")
+            else -> "No script selected"
+        }
+        updateScriptGutter()
+        com.east.engine.editor.LuaSyntax.highlight(scriptEdit)
+        scriptStatusLabel.text = if (src == null) "Select a script on the left, or tap + New .lua." else ""
+        scriptStatusLabel.setTextColor(col("#7f95ab"))
+    }
+
+    private fun updateScriptGutter() {
+        if (!::scriptGutter.isInitialized || !::scriptEdit.isInitialized) return
+        val lines = (scriptEdit.text?.count { it == '\n' } ?: 0) + 1
+        scriptGutter.text = (1..lines).joinToString("\n")
+    }
+
+    private fun refreshScriptFiles() {
+        if (!::scriptFilesBox.isInitialized) return
+        scriptFilesBox.removeAllViews()
+        for (o in project.active.objects) {
+            if (o.script == null) continue
+            val tag = if (o.id == scriptTargetObjId) "▸ " else ""
+            scriptFilesBox.addView(mkBtn(tag + "ƒ " + o.name) { selectScriptTarget(objId = o.id) })
+        }
+        for (a in project.assets.filter { it.kind == "script" }) {
+            val tag = if (a.id == scriptTargetAssetId) "▸ " else ""
+            scriptFilesBox.addView(mkBtn(tag + "▤ " + a.name) { selectScriptTarget(assetId = a.id) })
+        }
+        if (scriptFilesBox.childCount == 0) scriptFilesBox.addView(smallLabel("(no scripts yet)", 9f, "#7f95ab"))
+    }
+
+    private fun createScriptAsset() {
+        flushScriptEditor(recordUndo = true)
+        var n = project.assets.count { it.kind == "script" } + 1
+        var name = "script$n.lua"
+        while (project.assets.any { it.name == name }) { n++; name = "script$n.lua" }
+        val a = AssetDef(name = name, kind = "script", text = com.east.engine.editor.Panels.DEFAULT_LUA)
+        project.assets.add(a)
+        recordChange(force = true)
+        refreshAssets()
+        selectScriptTarget(assetId = a.id)
+        log("ok", "Created $name — edit it here, then Attach it to an object")
+    }
+
+    private fun attachScriptAssetToSelected() {
+        flushScriptEditor(recordUndo = true)
+        val assetId = scriptTargetAssetId
+        if (assetId == null) { log("info", "Select a .lua asset on the left first, then Attach"); return }
+        val sel = selectedId?.let { project.active.find(it) }
+        if (sel == null) { log("error", "Select an object in the Hierarchy first"); return }
+        val a = project.assets.firstOrNull { it.id == assetId } ?: return
+        beforeChange()
+        if (sel.script == null) sel.script = ScriptDef()
+        sel.script!!.source = a.text ?: ""
+        recordChange(force = true); refreshAll()
+        log("ok", "Attached '${a.name}' to ${sel.name}")
+        selectScriptTarget(objId = sel.id)
+    }
+
+    private fun ensureScriptTargetForTemplate(): Boolean {
+        if (scriptTargetObjId != null || scriptTargetAssetId != null) return true
+        val sel = selectedId?.let { project.active.find(it) } ?: return false
+        beforeChange()
+        if (sel.script == null) sel.script = ScriptDef()
+        recordChange(force = true)
+        selectScriptTarget(objId = sel.id)
+        return true
+    }
+
+    private fun checkScriptEditor() {
+        flushScriptEditor(recordUndo = false)
+        val src = scriptEdit.text.toString()
+        val rt = com.east.engine.lua.LuaRuntime("ScriptEditor")
+        if (!rt.loaded) {
+            scriptStatusLabel.text = "✗ Lua VM failed to start (native lib missing?)"
+            scriptStatusLabel.setTextColor(col("#ff8a7d"))
+            return
+        }
+        val ok = rt.load(src)
+        val msg = if (ok) "✓ Syntax OK — " + src.lines().size + " lines" else "✗ " + rt.lastError
+        scriptStatusLabel.text = msg
+        scriptStatusLabel.setTextColor(col(if (ok) "#7fd48a" else "#ff8a7d"))
+        log(if (ok) "ok" else "error", "Script check: $msg")
+        rt.close()
+    }
+
+    private fun showScriptTemplates(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        com.east.engine.editor.LuaSyntax.SNIPPETS.keys.forEach { popup.menu.add(it) }
+        popup.setOnMenuItemClickListener { item ->
+            val code = com.east.engine.editor.LuaSyntax.SNIPPETS[item.title.toString()]
+            if (code != null && ensureScriptTargetForTemplate()) {
+                scriptLoading = true
+                scriptEdit.setText(code)
+                scriptEdit.setSelection(0)
+                scriptLoading = false
+                flushScriptEditor(recordUndo = true)
+                updateScriptGutter()
+                com.east.engine.editor.LuaSyntax.highlight(scriptEdit)
+                log("ok", "Inserted template '${item.title}'")
+            }
+            true
+        }
+        popup.show()
+    }
+
     private fun meshStats(a: AssetDef): String {
         val bytes = a.dataUrl?.let { url ->
             try { Base64.decode(url.substringAfter(","), Base64.DEFAULT) } catch (e: Exception) { null }
@@ -1065,6 +1316,16 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) { "${a.name}: parse failed — ${e.message}" }
     }
 
+    private fun thumbBitmap(a: AssetDef): android.graphics.Bitmap? {
+        val bytes = a.dataUrl?.let { url ->
+            try { Base64.decode(url.substringAfter(","), Base64.DEFAULT) } catch (e: Exception) { null }
+        } ?: return null
+        return try {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (e: Exception) { null }
+    }
+
     private fun refreshAssets() {
         assetsBox.removeAllViews()
         fun btnRow(vararg defs: Pair<String, () -> Unit>) {
@@ -1076,12 +1337,22 @@ class MainActivity : AppCompatActivity() {
             "Import Image" to { pendingAssetKind = "texture"; importLauncher.launch(arrayOf("image/*")) },
             "Import Lua" to { pendingAssetKind = "script"; importLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
             "Import OBJ/glTF/GLB/.bin" to { pendingAssetKind = "mesh"; importLauncher.launch(arrayOf("text/*", "application/octet-stream", "model/*")) },
-            "Import Project" to { pendingAssetKind = "project"; importLauncher.launch(arrayOf("application/json", "text/plain")) }
+            "Import Project" to { pendingAssetKind = "project"; importLauncher.launch(arrayOf("application/json", "text/plain")) },
+            "Import ZIP" to { pendingAssetKind = "projectzip"; importLauncher.launch(arrayOf("application/zip", "application/octet-stream")) }
         )
         assetsBox.addView(smallLabel("Imported assets are assigned in the Inspector (Texture / Mesh asset dropdowns).", 9f, "#7f95ab"))
         if (project.assets.isEmpty()) assetsBox.addView(smallLabel("(no imported assets yet)", 10f, "#7f95ab"))
         for (a in project.assets) {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            if (a.kind == "texture") {
+                thumbBitmap(a)?.let { bmp ->
+                    val iv = ImageView(this)
+                    iv.setImageBitmap(bmp)
+                    iv.layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                    iv.setPadding(dp(2), 0, dp(4), 0)
+                    r.addView(iv)
+                }
+            }
             r.addView(smallLabel("${a.kind}: ${a.name}", 10f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             r.addView(mkBtn("Use as script") {
                 val sel = selectedId?.let { project.active.find(it) }

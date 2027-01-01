@@ -63,6 +63,8 @@ struct EastState {
     // "speed:<float>", "pause", "resume".
     char animCmds[4096] = "";
     int animLen = 0;
+    // "name:x,y,z;name:x,y,z" snapshot of all object positions (Object.GetPosition).
+    char objectsCsv[8192] = "";
     char errBuf[1024] = "";
 };
 
@@ -298,6 +300,45 @@ int an_setSpeed(lua_State* L) {
 int an_pause(lua_State* L) { appendAnimCmd(self(L), "pause"); return 0; }
 int an_resume(lua_State* L) { appendAnimCmd(self(L), "resume"); return 0; }
 
+int o_getPosition(lua_State* L) {
+    // Object.GetPosition(name) -> x, y, z (multiple returns) or nil.
+    char want[128];
+    snprintf(want, sizeof(want), "%s", str(L, 1));
+    for (char* p = want; *p; p++) if (*p == ',' || *p == ';' || *p == ':') *p = '_';
+    EastState* s = self(L);
+    const char* csv = s->objectsCsv;
+    while (csv && *csv) {
+        const char* semi = strchr(csv, ';');
+        size_t entryLen = semi ? (size_t)(semi - csv) : strlen(csv);
+        const char* colon = nullptr;
+        for (size_t i = 0; i < entryLen; i++) if (csv[i] == ':') { colon = csv + i; break; }
+        if (colon) {
+            size_t nameLen = (size_t)(colon - csv);
+            if (strlen(want) == nameLen && strncmp(csv, want, nameLen) == 0) {
+                char nums[128];
+                size_t nl = entryLen - (size_t)(colon - csv) - 1;
+                if (nl >= sizeof(nums)) nl = sizeof(nums) - 1;
+                memcpy(nums, colon + 1, nl); nums[nl] = '\0';
+                char* comma1 = strchr(nums, ',');
+                if (comma1) {
+                    char* comma2 = strchr(comma1 + 1, ',');
+                    if (comma2) {
+                        *comma1 = '\0'; *comma2 = '\0';
+                        lua_pushnumber(L, strtod(nums, nullptr));
+                        lua_pushnumber(L, strtod(comma1 + 1, nullptr));
+                        lua_pushnumber(L, strtod(comma2 + 1, nullptr));
+                        return 3;
+                    }
+                }
+            }
+        }
+        if (!semi) break;
+        csv = semi + 1;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
 void setTableFunc(lua_State* L, const char* table, const char* name, lua_CFunction fn) {
     lua_getglobal(L, table);
     lua_pushcfunction(L, fn);
@@ -332,6 +373,7 @@ void registerApi(lua_State* L) {
     setTableFunc(L, "GameObject", "SelfName", g_selfName);
     setTableFunc(L, "GameObject", "Find", g_find);
     setTableFunc(L, "Object", "Translate", o_translate);
+    setTableFunc(L, "Object", "GetPosition", o_getPosition);
     setTableFunc(L, "Object", "SelfName", g_selfName);
     setTableFunc(L, "Scene", "Load", sc_load);
     setTableFunc(L, "Anim", "Play", an_play);
@@ -358,10 +400,40 @@ EastState* fromHandle(jlong h) { return reinterpret_cast<EastState*>(static_cast
 jlong toHandle(EastState* s) { return static_cast<jlong>(reinterpret_cast<uintptr_t>(s)); }
 
 bool callIfFunction(EastState* s, const char* fn, int nargs) {
+    // Zero-argument call only (Start). One-arg callbacks use the helpers below:
+    // Lua requires [function, arg1, ...] on the stack, so the argument must be
+    // pushed AFTER the function — pushing it before (as earlier code did) makes
+    // pcall treat the argument as the function and the callback never runs.
     lua_State* L = s->L;
     lua_getglobal(L, fn);
     if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return true; }
     if (lua_pcall(L, nargs, 0, 0) != LUA_OK) {
+        snprintf(s->errBuf, sizeof(s->errBuf), "%s: %s", fn, lua_tostring(L, -1) ?: "?");
+        lua_pop(L, 1);
+        return false;
+    }
+    return true;
+}
+
+bool callWithNumber(EastState* s, const char* fn, double v) {
+    lua_State* L = s->L;
+    lua_getglobal(L, fn);
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return true; }
+    lua_pushnumber(L, v);
+    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
+        snprintf(s->errBuf, sizeof(s->errBuf), "%s: %s", fn, lua_tostring(L, -1) ?: "?");
+        lua_pop(L, 1);
+        return false;
+    }
+    return true;
+}
+
+bool callWithString(EastState* s, const char* fn, const char* v) {
+    lua_State* L = s->L;
+    lua_getglobal(L, fn);
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return true; }
+    lua_pushstring(L, v ? v : "");
+    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
         snprintf(s->errBuf, sizeof(s->errBuf), "%s: %s", fn, lua_tostring(L, -1) ?: "?");
         lua_pop(L, 1);
         return false;
@@ -438,7 +510,7 @@ Java_com_east_engine_lua_LuaRuntime_nativeCallUpdate(
         JNIEnv* env, jobject thiz, jlong h, jfloat dt,
         jfloatArray jtransform, jfloat axisH, jfloat axisV,
         jboolean grounded, jboolean rayHit, jfloat rayDist, jstring jrayName,
-        jstring jkeys, jstring jnames) {
+        jstring jkeys, jstring jnames, jstring jobjects) {
     (void)thiz;
     EastState* s = fromHandle(h);
     if (!s || !s->L) return JNI_FALSE;
@@ -461,11 +533,12 @@ Java_com_east_engine_lua_LuaRuntime_nativeCallUpdate(
     copyStr(jrayName, s->rayName, sizeof(s->rayName));
     copyStr(jkeys, s->keysCsv, sizeof(s->keysCsv));
     copyStr(jnames, s->namesCsv, sizeof(s->namesCsv));
+    copyStr(jobjects, s->objectsCsv, sizeof(s->objectsCsv));
 
     lua_pushnumber(s->L, dt);
     lua_setglobal(s->L, "deltaTime");
 
-    bool ok = callIfFunction(s, "Update", 1);
+    bool ok = callWithNumber(s, "Update", dt);
 
     tr[0] = s->pos[0]; tr[1] = s->pos[1]; tr[2] = s->pos[2];
     tr[3] = s->rot[0]; tr[4] = s->rot[1]; tr[5] = s->rot[2];
@@ -479,9 +552,8 @@ Java_com_east_engine_lua_LuaRuntime_nativeCallCollision(JNIEnv* env, jobject thi
     EastState* s = fromHandle(h);
     if (!s || !s->L) return JNI_FALSE;
     const char* other = env->GetStringUTFChars(jother, nullptr);
-    lua_pushstring(s->L, other ? other : "");
+    bool ok = callWithString(s, "OnCollisionEnter", other ? other : "");
     env->ReleaseStringUTFChars(jother, other);
-    bool ok = callIfFunction(s, "OnCollisionEnter", 1);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
