@@ -512,7 +512,8 @@ object MeshFactory {
             var par = nodeParent[ni]
             var guard = 0
             while (par >= 0 && guard++ < 256) {
-                jointByNode[par]?.let { parents[ji] = it; break }
+                val found = jointByNode[par]
+                if (found != null) { parents[ji] = found; break }
                 par = nodeParent[par]
             }
         }
@@ -639,7 +640,7 @@ object MeshFactory {
             Vec3(0.24f, 0.20f, 0f), Vec3(0.30f, 0f, 0f), Vec3(-0.24f, 0.20f, 0f), Vec3(-0.30f, 0f, 0f),
             Vec3(0.12f, -0.06f, 0f), Vec3(0f, -0.46f, 0f), Vec3(-0.12f, -0.06f, 0f), Vec3(0f, -0.46f, 0f)
         )
-        val restRot = List(13) { ident.copyOf() }
+        val restRot = MutableList(13) { ident.copyOf() }
         restRot[5] = quatAxisAngle(0f, 0f, 1f, -1.15f)   // left arm hangs down-out
         restRot[7] = quatAxisAngle(0f, 0f, 1f, 1.15f)
         restRot[6] = quatAxisAngle(0f, 0f, 1f, -0.15f)
