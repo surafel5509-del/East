@@ -1,5 +1,7 @@
 # EAST Game Engine (Android)
 
+[![Build EAST APK](https://github.com/surafel5509-del/East/actions/workflows/android.yml/badge.svg?branch=arena%2F4bec9f5c-east)](https://github.com/surafel5509-del/East/actions/workflows/android.yml?query=branch%3Aarena%2F4bec9f5c-east)
+
 **EAST** is an Android-first 2D & 3D game engine and touch editor, built as a native
 Android app (Kotlin + OpenGL ES 3.0 + Lua 5.4 via NDK). It is not a web page and
 not a UI mockup: the editor viewport is a real GPU renderer, physics is a real
