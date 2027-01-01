@@ -24,14 +24,29 @@ jobs:
       # GitHub ubuntu runners ship the Android SDK + sdkmanager preinstalled.
       - name: Install SDK components (platform, build-tools, NDK, CMake)
         run: |
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          which sdkmanager || ls "$ANDROID_HOME/cmdline-tools"
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579265" "cmake;3.22.1"
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-          cat local.properties
+          set +e
+          {
+            echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+            echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+            echo "PATH=$PATH"
+            ls -la /usr/local/lib/android/sdk 2>&1 | head -20
+            find /usr/local/lib/android /opt/android-sdk -maxdepth 6 -name sdkmanager -type f 2>/dev/null | head -5
+          } >> "$GITHUB_STEP_SUMMARY"
+          SDKMANAGER=$(find /usr/local/lib/android /opt/android-sdk -maxdepth 6 -name sdkmanager -type f 2>/dev/null | head -1)
+          if [ -z "$SDKMANAGER" ]; then SDKMANAGER=$(which sdkmanager); fi
+          SDK_ROOT=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
+          # sdkmanager lives at <sdk>/cmdline-tools/<ver>/bin/sdkmanager
+          case "$SDKMANAGER" in */cmdline-tools/*) SDK_ROOT=$(echo "$SDKMANAGER" | sed 's|/cmdline-tools/.*||');; esac
+          echo "SDKMANAGER=$SDKMANAGER SDK_ROOT=$SDK_ROOT" >> "$GITHUB_STEP_SUMMARY"
+          echo "sdk.dir=$SDK_ROOT" > local.properties
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /tmp/licenses.log 2>&1
+          tail -5 /tmp/licenses.log >> "$GITHUB_STEP_SUMMARY"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579265" "cmake;3.22.1" > /tmp/sdk.log 2>&1
+          EC=$?
+          echo "sdkmanager exit=$EC" >> "$GITHUB_STEP_SUMMARY"
+          tail -40 /tmp/sdk.log >> "$GITHUB_STEP_SUMMARY"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          exit $EC
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
