@@ -76,7 +76,10 @@ object VNodeTypes {
         VNodeType("SET_VEL", "Set Velocity", "exec", listOf("x", "y", "z"), "then"),
         VNodeType("PLAY_TONE", "Play Tone", "exec", listOf("freq", "dur"), "then", mapOf("freq" to "880", "dur" to "0.4")),
         VNodeType("SET_ACTIVE", "Set Active (self)", "exec", listOf("on"), "then", mapOf("on" to "true")),
-        VNodeType("LOAD_SCENE", "Load Scene", "exec", listOf("text"), "then", mapOf("text" to "Scene1"))
+        VNodeType("LOAD_SCENE", "Load Scene", "exec", listOf("text"), "then", mapOf("text" to "Scene1")),
+        VNodeType("ANIM_PLAY", "Anim Play (state/clip)", "exec", listOf("clip"), "then", mapOf("clip" to "Walk")),
+        VNodeType("ANIM_SET_PARAM", "Anim Set Param", "exec", listOf("value"), "then", mapOf("name" to "move", "v" to "0")),
+        VNodeType("ANIM_SPEED", "Anim Speed", "exec", listOf("value"), "then", mapOf("v" to "1"))
     )
     private val byType = ALL.associateBy { it.type }
     fun of(type: String): VNodeType = byType[type] ?: ALL.first { it.type == "PRINT" }
@@ -143,6 +146,9 @@ class VisualScriptEngine(val def: VisualScriptDef) {
                 inputFloat(node, "freq", ctx, HashSet()), inputFloat(node, "dur", ctx, HashSet()))))
             "SET_ACTIVE" -> out.add(VAction("setActive", nums = floatArrayOf(if (inputBool(node, "on", ctx, HashSet())) 1f else 0f)))
             "LOAD_SCENE" -> out.add(VAction("loadScene", text = inputStr(node, "text", ctx, HashSet())))
+            "ANIM_PLAY" -> out.add(VAction("animPlay", text = inputStr(node, "clip", ctx, HashSet())))
+            "ANIM_SET_PARAM" -> out.add(VAction("animParam", text = node.params["name"] ?: "move", nums = floatArrayOf(inputFloat(node, "value", ctx, HashSet()))))
+            "ANIM_SPEED" -> out.add(VAction("animSpeed", nums = floatArrayOf(inputFloat(node, "value", ctx, HashSet()))))
         }
         execFrom(node, "then", ctx, out, visited)
     }

@@ -14,6 +14,7 @@ import com.east.engine.model.LightType
 import com.east.engine.model.MaterialDef
 import com.east.engine.model.MeshShape
 import com.east.engine.model.Project
+import com.east.engine.model.SkeletalDef
 import com.east.engine.model.Scene
 import com.east.engine.model.ShaderKind
 import java.util.Base64
@@ -56,7 +57,9 @@ class GlRenderer(
     private var lastFrameMs = System.currentTimeMillis()
 
     private var progMain = 0; private var progDepth = 0; private var progLine = 0; private var progPoints = 0; private var progSky = 0; private var progUnlit = 0
-    private var progSkin = 0; private var progDepthSkin = 0
+    private var progSkin = 0; private var progDepthSkin = 0; private var progBillboard = 0
+    private class ParticleBuffers(val vao: Int, val posBuf: Int, val colBuf: Int, val sizeBuf: Int)
+    private val particleGL = HashMap<String, ParticleBuffers>()
     private val boneLocs = IntArray(MAX_BONES) { -1 }
     private val boneLocsDepth = IntArray(MAX_BONES) { -1 }
     private val skeletalCache = HashMap<String, Triple<SkeletalData, List<AnimationClipData>, AnimationPlayer>>()
@@ -83,6 +86,7 @@ class GlRenderer(
         progUnlit = compileProgram(VERT_MAIN, FRAG_UNLIT)
         progSkin = compileProgram(VERT_SKIN, FRAG_MAIN)
         progDepthSkin = compileProgram(VERT_SKIN_DEPTH, FRAG_DEPTH)
+        progBillboard = compileProgram(VERT_BILLBOARD, FRAG_BILLBOARD)
         if (progSkin != 0) for (i in 0 until MAX_BONES) boneLocs[i] = GLES30.glGetUniformLocation(progSkin, "uBones[$i]")
         if (progDepthSkin != 0) for (i in 0 until MAX_BONES) boneLocsDepth[i] = GLES30.glGetUniformLocation(progDepthSkin, "uBones[$i]")
         if (now == 0L) timeSec = 0f
@@ -314,6 +318,16 @@ class GlRenderer(
         return key
     }
 
+    /** Skin matrices for [sk], honoring the runtime crossfade (fromClip → clip). */
+    private fun skinMats(bundle: Triple<SkeletalData, List<AnimationClipData>, AnimationPlayer>, sk: SkeletalDef): List<FloatArray> {
+        val player = bundle.third
+        val clip = bundle.second.firstOrNull { it.name == sk.clip } ?: bundle.second.firstOrNull()
+        val fromClip = if (sk.fromClip.isNotEmpty()) bundle.second.firstOrNull { it.name == sk.fromClip } else null
+        val w = if (sk.blendTotal > 0f) (1f - (sk.blendLeft / sk.blendTotal)).coerceIn(0f, 1f) else 1f
+        return if (fromClip != null && w < 1f) player.sampleBlended(clip, sk.time, sk.loop, fromClip, sk.fromTime, w)
+        else player.sample(clip, sk.time, sk.loop)
+    }
+
     private fun uploadBones(prog: Int, mats: List<FloatArray>, locs: IntArray) {
         val n = minOf(MAX_BONES, mats.size)
         for (i in 0 until n) {
@@ -485,9 +499,7 @@ class GlRenderer(
                 if (bundle != null && progDepthSkin != 0) {
                     GLES30.glUseProgram(progDepthSkin)
                     setMat(progDepthSkin, "uMVP", mvp)
-                    val sk = o.skeletal!!
-                    val clip = bundle.second.firstOrNull { it.name == sk.clip } ?: bundle.second.firstOrNull()
-                    uploadBones(progDepthSkin, bundle.third.sample(clip, sk.time), boneLocsDepth)
+                    uploadBones(progDepthSkin, skinMats(bundle, o.skeletal!!), boneLocsDepth)
                 } else {
                     GLES30.glUseProgram(progDepth)
                     setMat(progDepth, "uMVP", mvp)
@@ -525,9 +537,7 @@ class GlRenderer(
                 else -> progMain
             }
             if (skBundle != null && progSkin != 0) {
-                val sk = o.skeletal!!
-                val clip = skBundle.second.firstOrNull { it.name == sk.clip } ?: skBundle.second.firstOrNull()
-                uploadBones(progSkin, skBundle.third.sample(clip, sk.time), boneLocs)
+                uploadBones(progSkin, skinMats(skBundle, o.skeletal!!), boneLocs)
             }
             if (useProg == 0) continue
             GLES30.glUseProgram(useProg)
@@ -684,7 +694,110 @@ class GlRenderer(
         drawCalls++
     }
 
+    private fun particleBuffersFor(id: String): ParticleBuffers {
+        particleGL[id]?.let { return it }
+        val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0)
+        GLES30.glBindVertexArray(vao[0])
+        fun buf(data: FloatArray, usage: Int): Int {
+            val b = IntArray(1); GLES30.glGenBuffers(1, b, 0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, b[0])
+            val bb = java.nio.ByteBuffer.allocateDirect(data.size * 4).order(java.nio.ByteOrder.nativeOrder())
+            bb.asFloatBuffer().put(data); bb.position(0)
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.size * 4, bb, usage)
+            return b[0]
+        }
+        val quad = buf(floatArrayOf(-0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f), GLES30.GL_STATIC_DRAW)
+        GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
+        val posBuf = buf(FloatArray(3), GLES30.GL_STREAM_DRAW)
+        GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 0, 0); GLES30.glVertexAttribDivisor(1, 1)
+        val colBuf = buf(FloatArray(4), GLES30.GL_STREAM_DRAW)
+        GLES30.glEnableVertexAttribArray(2); GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, 0, 0); GLES30.glVertexAttribDivisor(2, 1)
+        val sizeBuf = buf(FloatArray(1), GLES30.GL_STREAM_DRAW)
+        GLES30.glEnableVertexAttribArray(3); GLES30.glVertexAttribPointer(3, 1, GLES30.GL_FLOAT, false, 0, 0); GLES30.glVertexAttribDivisor(3, 1)
+        GLES30.glBindVertexArray(0)
+        val entry = ParticleBuffers(vao[0], posBuf, colBuf, sizeBuf)
+        particleGL[id] = entry
+        return entry
+    }
+
+    private fun uploadInstanced(bufId: Int, data: FloatArray) {
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, bufId)
+        val bb = java.nio.ByteBuffer.allocateDirect(maxOf(4, data.size * 4)).order(java.nio.ByteOrder.nativeOrder())
+        bb.asFloatBuffer().put(data); bb.position(0)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.size * 4, bb, GLES30.GL_STREAM_DRAW)
+    }
+
+    /** GPU-instanced camera-facing billboard particles (soft round sprites, per-particle fade). */
     private fun drawParticles(scene: Scene, vp: FloatArray) {
+        if (progBillboard == 0) { drawParticlesPoints(scene, vp); return }
+        val pools = poolsProvider()
+        val playing = isPlaying()
+        val fwdRaw = orbitTarget - camEye
+        val fwd = if (fwdRaw.length() > 1e-6f) fwdRaw.normalized() else Vec3(0f, 0f, -1f)
+        var right = fwd.cross(Vec3.UP)
+        if (right.length() < 1e-4f) right = Vec3(1f, 0f, 0f) else right = right.normalized()
+        val camUp = right.cross(fwd).normalized()
+        GLES30.glUseProgram(progBillboard)
+        setMat(progBillboard, "uVP", vp)
+        set3(progBillboard, "uCamRight", right)
+        set3(progBillboard, "uCamUp", camUp)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDepthMask(false)
+        for (o in scene.objects) {
+            val def = o.particles ?: continue
+            if (!o.active) continue
+            val col = parseColor(def.color)
+            val pool = pools[o.id]
+            val posArr = FloatArray(def.count * 3)
+            val colArr = FloatArray(def.count * 4)
+            val sizeArr = FloatArray(def.count)
+            var alive = 0
+            if (playing && pool != null) {
+                for (i in 0 until def.count) {
+                    val life = pool.lifes[i]
+                    if (life <= 0f) continue
+                    val frac = (pool.ages[i] / life).coerceIn(0f, 1f)
+                    if (pool.ages[i] >= life) continue
+                    posArr[alive * 3] = pool.positions[i * 3]
+                    posArr[alive * 3 + 1] = pool.positions[i * 3 + 1]
+                    posArr[alive * 3 + 2] = pool.positions[i * 3 + 2]
+                    val a = (1f - frac) * minOf(1f, frac * 6f)
+                    colArr[alive * 4] = col[0]; colArr[alive * 4 + 1] = col[1]; colArr[alive * 4 + 2] = col[2]; colArr[alive * 4 + 3] = a
+                    sizeArr[alive] = def.size * 2f * (0.35f + 0.65f * frac)
+                    alive++
+                }
+            } else if (!playing) {
+                val w = scene.worldOf(o)
+                for (i in 0 until def.count) {
+                    val seed = (i * 2654435761L and 0xffffffffL)
+                    val ang = ((seed % 628) / 100f)
+                    val phase = ((timeSec / def.lifetime) + (seed % 100) / 100f) % 1f
+                    val spd = def.spread * (0.3f + ((seed shr 8) % 70) / 100f)
+                    posArr[alive * 3] = w.position.x + cos(ang) * spd * phase
+                    posArr[alive * 3 + 1] = w.position.y + (2f * phase + 0.5f * def.gravity * phase * phase * def.lifetime)
+                    posArr[alive * 3 + 2] = w.position.z + sin(ang) * spd * phase
+                    val a = (1f - phase) * minOf(1f, phase * 6f)
+                    colArr[alive * 4] = col[0]; colArr[alive * 4 + 1] = col[1]; colArr[alive * 4 + 2] = col[2]; colArr[alive * 4 + 3] = a
+                    sizeArr[alive] = def.size * 2f * (0.35f + 0.65f * phase)
+                    alive++
+                }
+            } else continue
+            if (alive == 0) continue
+            val pb = particleBuffersFor(o.id)
+            GLES30.glBindVertexArray(pb.vao)
+            uploadInstanced(pb.posBuf, posArr.copyOf(alive * 3))
+            uploadInstanced(pb.colBuf, colArr.copyOf(alive * 4))
+            uploadInstanced(pb.sizeBuf, sizeArr.copyOf(alive))
+            GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLES, 0, 6, alive)
+            drawCalls++
+        }
+        GLES30.glBindVertexArray(0)
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
+    }
+
+    private fun drawParticlesPoints(scene: Scene, vp: FloatArray) {
         if (progPoints == 0) return
         // Runtime pools are accessed through a static hook set by the host activity.
         val pools = poolsProvider()
@@ -866,6 +979,31 @@ void main(){
   vec3 c = uAlbedo;
   if(uUseTexture > 0.5) c *= texture(uTexture, vUv).rgb;
   fragColor = vec4(pow(c, vec3(0.4545)), 1.0);
+}
+"""
+        const val VERT_BILLBOARD = """#version 300 es
+layout(location=0) in vec2 aCorner;
+layout(location=1) in vec3 iPos;
+layout(location=2) in vec4 iCol;
+layout(location=3) in float iSize;
+uniform mat4 uVP; uniform vec3 uCamRight; uniform vec3 uCamUp;
+out vec2 vUv; out vec4 vCol;
+void main(){
+  vec3 wp = iPos + (uCamRight * aCorner.x + uCamUp * aCorner.y) * iSize;
+  vUv = aCorner + 0.5;
+  vCol = iCol;
+  gl_Position = uVP * vec4(wp, 1.0);
+}
+"""
+        const val FRAG_BILLBOARD = """#version 300 es
+precision highp float;
+in vec2 vUv; in vec4 vCol;
+out vec4 fragColor;
+void main(){
+  float d = length(vUv - vec2(0.5)) * 2.0;
+  float a = vCol.a * smoothstep(1.0, 0.15, d);
+  if(a < 0.004) discard;
+  fragColor = vec4(vCol.rgb, a);
 }
 """
         const val VERT_SKIN = """#version 300 es

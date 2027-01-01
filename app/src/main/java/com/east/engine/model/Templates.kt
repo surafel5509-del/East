@@ -67,9 +67,31 @@ object Templates {
             physics = phys { size = Vec3(0.35f, 0.35f, 0.35f) })
         s.objects.addAll(listOf(chainA, chainB))
         s.joints.add(JointDef(aId = chainA.id, bId = chainB.id, restLength = -1f, stiffness = 0.9f))
-        // Skeletal animation demo: built-in rig walking in place.
+        // Skeletal animation demo: built-in rig driven by an AnimMachine.
+        // Idle (slow sway) <-> Walk crossfades on the "move" param, which the
+        // visual script below sets from the Horizontal input axis squared.
+        val walkerMachine = AnimMachineDef()
+        walkerMachine.states.add(AnimStateDef("Idle", "Walk", 0.12f, true))
+        walkerMachine.states.add(AnimStateDef("Walk", "Walk", 1f, true))
+        walkerMachine.entryState = "Idle"
+        walkerMachine.transitions.add(AnimTransitionDef("Idle", "Walk", 0.35f, false, 0.85f, true, "move", ">", 0.02f))
+        walkerMachine.transitions.add(AnimTransitionDef("Walk", "Idle", 0.35f, false, 0.85f, true, "move", "<", 0.01f))
+        walkerMachine.params["move"] = 0f
+        val walkerVs = VisualScriptDef()
+        val upd = VNode(type = "EV_UPDATE", x = 20f, y = 20f).also { walkerVs.nodes.add(it) }
+        val axH = VNode(type = "INPUT_AXIS", x = 20f, y = 140f).also { it.params["axis"] = "Horizontal"; walkerVs.nodes.add(it) }
+        val mul = VNode(type = "MUL", x = 240f, y = 120f).also { walkerVs.nodes.add(it) }
+        val setP = VNode(type = "ANIM_SET_PARAM", x = 460f, y = 80f).also { it.params["name"] = "move"; walkerVs.nodes.add(it) }
+        walkerVs.links.addAll(listOf(
+            VLink(upd.id, "then", setP.id, "in"),
+            VLink(axH.id, "out", mul.id, "a"),
+            VLink(axH.id, "out", mul.id, "b"),
+            VLink(mul.id, "out", setP.id, "value")
+        ))
         s.objects.add(GameObject(name = "Walker", transform = TransformDef(Vec3(-2f, 0f, 3f), Vec3(0f, 25f, 0f), Vec3(1f, 1f, 1f)),
-            skeletal = SkeletalDef(rig = "builtin", clip = "Walk")))
+            skeletal = SkeletalDef(rig = "builtin", clip = "Walk"),
+            animMachine = walkerMachine,
+            visualScript = walkerVs))
         return s
     }
 

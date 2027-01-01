@@ -487,6 +487,7 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
                 b.addView(label("Tip: assign a skinned .glb/.gltf (Mesh=CUSTOM) or use the built-in rig above.", 9f, Color.parseColor("#7f95ab")))
             }
             sliderRow(b, "Speed", sk.speed, 0.1f, 3f) { sk.speed = it }
+            sliderRow(b, "Blend (crossfade s)", sk.blendDuration, 0f, 1.5f) { sk.blendDuration = it }
             switchRow(b, "Playing", sk.playing) { sk.playing = it }
             switchRow(b, "Loop", sk.loop) { sk.loop = it }
             if (sk.playing) {
@@ -494,6 +495,86 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
                 r2.addView(smallBtn("Scrub ▶") { sk.time = 0f; cb.onLog("info", "${obj.name} animation restarted (Play to run)") })
                 b.addView(r2)
             }
+        }
+
+        // Animation state machine
+        obj.animMachine?.let { am ->
+            val b = section(container, "Anim State Machine", { obj.animMachine = null })
+            b.addView(label("States crossfade via transitions (exit-time and/or float params). Drive params from Lua Anim.SetFloat or ANIM_SET_PARAM nodes.", 9f, Color.parseColor("#7f95ab")))
+            val bundleClips = try { MeshFactory.resolveSkeletal(obj, project)?.second?.map { it.name } ?: emptyList() } catch (e: Exception) { emptyList() }
+            if (am.states.isNotEmpty()) {
+                var entryIdx = am.states.indexOfFirst { it.name == am.entryState }.coerceAtLeast(0)
+                spinnerRow(b, "Entry state", am.states.map { it.name }, entryIdx, { it }) { am.entryState = it; cb.onChanged() }
+            }
+            for (st in am.states.toList()) {
+                val r = row()
+                val nameEd = editText(st.name) { st.name = it }
+                nameEd.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f)
+                r.addView(nameEd)
+                if (bundleClips.isNotEmpty()) {
+                    val clipBtn = smallBtn(st.clip.ifEmpty { bundleClips[0] } + " ▾") {
+                        val idx = bundleClips.indexOf(st.clip).coerceAtLeast(0)
+                        st.clip = bundleClips[(idx + 1) % bundleClips.size]
+                        cb.onChanged(); cb.refreshAll()
+                    }
+                    clipBtn.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    r.addView(clipBtn)
+                } else {
+                    val clipEd = editText(st.clip.ifEmpty { "Walk" }) { st.clip = it }
+                    clipEd.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    r.addView(clipEd)
+                }
+                r.addView(smallBtn("✕") { am.states.remove(st); am.transitions.removeAll { it.from == st.name || it.to == st.name }; cb.onChanged(); cb.refreshAll() })
+                b.addView(r)
+                numFieldRow(b, "  ${st.name} speed", st.speed) { st.speed = it }
+                switchRow(b, "  ${st.name} loop", st.loop) { st.loop = it }
+            }
+            val addStateRow = row()
+            addStateRow.addView(smallBtn("+ State") {
+                val n = "State${am.states.size + 1}"
+                am.states.add(AnimStateDef(n, bundleClips.firstOrNull() ?: "Walk", 1f, true))
+                if (am.entryState.isEmpty()) am.entryState = n
+                cb.onChanged(); cb.refreshAll()
+            })
+            addStateRow.addView(smallBtn("+ Transition") {
+                if (am.states.size >= 1) {
+                    val from = am.states.first { it.name == am.entryState }?.name ?: am.states[0].name
+                    val to = am.states.getOrElse(1) { am.states[0] }.name
+                    am.transitions.add(AnimTransitionDef(from, to, 0.25f, false, 0.85f, true, "move", ">", 0.1f))
+                }
+                cb.onChanged(); cb.refreshAll()
+            })
+            b.addView(addStateRow)
+            for (tr in am.transitions.toList()) {
+                val r = row()
+                r.addView(label("${tr.from} → ${tr.to}", 10f, Color.parseColor("#8fd8cb")), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                r.addView(smallBtn("✕") { am.transitions.remove(tr); cb.onChanged(); cb.refreshAll() })
+                b.addView(r)
+                numFieldRow(b, "  blend s", tr.duration) { tr.duration = it }
+                switchRow(b, "  exit-time", tr.hasExitTime) { tr.hasExitTime = it }
+                if (tr.hasExitTime) sliderRow(b, "  exit at", tr.exitTime, 0f, 1f) { tr.exitTime = it }
+                switchRow(b, "  condition", tr.hasCondition) { tr.hasCondition = it }
+                if (tr.hasCondition) {
+                    val cr = row()
+                    val ped = editText(tr.param) { tr.param = it }
+                    ped.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    cr.addView(ped)
+                    val ops = listOf(">", "<", ">=", "<=", "==", "!=")
+                    cr.addView(smallBtn(tr.op + " ▾") { tr.op = ops[(ops.indexOf(tr.op) + 1).coerceAtMost(ops.size - 1)]; cb.onChanged(); cb.refreshAll() })
+                    b.addView(cr)
+                    numFieldRow(b, "  value", tr.value) { tr.value = it }
+                }
+            }
+            b.addView(label("Params", 11f, Color.parseColor("#8fd8cb")))
+            for ((k, v) in am.params.toMap()) {
+                val r = row()
+                r.addView(label(k, 10f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                r.addView(smallBtn("✕") { am.params.remove(k); cb.onChanged(); cb.refreshAll() })
+                b.addView(r)
+                numFieldRow(b, "  value", v) { am.params[k] = it }
+            }
+            b.addView(smallBtn("+ Param") { am.params["p${am.params.size + 1}"] = 0f; cb.onChanged(); cb.refreshAll() })
+            if (obj.skeletal == null) b.addView(label("This machine has no Skeletal component yet — add one above.", 9f, Color.parseColor("#ffb84d")))
         }
 
         // Add component
@@ -519,6 +600,19 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
         val r4 = row()
         if (obj.terrain == null) r4.addView(smallBtn("Terrain") { val t = TerrainDef(); t.randomHills(7, 1.6f); obj.terrain = t; cb.onChanged(); cb.refreshAll() })
         if (obj.character == null) r4.addView(smallBtn("Character") { obj.character = CharacterDef(); cb.onChanged(); cb.refreshAll() })
+        if (obj.animMachine == null) r4.addView(smallBtn("AnimMachine") {
+            val am = AnimMachineDef()
+            am.states.add(AnimStateDef("Idle", "Walk", 0.15f, true))
+            am.states.add(AnimStateDef("Walk", "Walk", 1f, true))
+            am.entryState = "Idle"
+            am.transitions.add(AnimTransitionDef("Idle", "Walk", 0.35f, false, 0.85f, true, "move", ">", 0.05f))
+            am.transitions.add(AnimTransitionDef("Walk", "Idle", 0.35f, false, 0.85f, true, "move", "<", 0.01f))
+            am.params["move"] = 0f
+            obj.animMachine = am
+            if (obj.skeletal == null) obj.skeletal = SkeletalDef(rig = "builtin", clip = "Walk")
+            cb.onChanged(); cb.refreshAll()
+            cb.onLog("info", "AnimMachine added (Idle/Walk) to ${obj.name} — drive 'move' via Lua Anim.SetFloat or an ANIM_SET_PARAM node")
+        })
         if (obj.skeletal == null) r4.addView(smallBtn("Skeletal") { obj.skeletal = SkeletalDef(rig = "builtin", clip = "Walk"); cb.onChanged(); cb.refreshAll(); cb.onLog("info", "Skeletal animation added (built-in walk rig) — press Play") })
         if (obj.visualScript == null) r4.addView(smallBtn("VisualScript") { obj.visualScript = VNodeTypes.starterGraph(); cb.onChanged(); cb.refreshAll(); cb.onLog("info", "Visual script added — edit it in the Nodes tab") })
         add.addView(r4)

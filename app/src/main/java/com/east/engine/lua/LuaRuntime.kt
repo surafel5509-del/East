@@ -102,6 +102,12 @@ class LuaRuntime(val objectName: String) {
         }
     }
 
+    fun drainAnimCmds(): List<String> {
+        if (!loaded) return emptyList()
+        val s = nativeGetAnimCmds(handle)
+        return if (s.isEmpty()) emptyList() else s.split("\n").filter { it.isNotBlank() }
+    }
+
     fun drainSceneLoads(): List<String> {
         if (!loaded) return emptyList()
         val s = nativeGetSceneLoads(handle)
@@ -128,6 +134,7 @@ class LuaRuntime(val objectName: String) {
     private external fun nativeGetNamedMoves(handle: Long): String
     private external fun nativeGetSceneLoads(handle: Long): String
     private external fun nativeDestroy(handle: Long)
+    private external fun nativeGetAnimCmds(handle: Long): String
 
     companion object {
         var libLoaded: Boolean = false

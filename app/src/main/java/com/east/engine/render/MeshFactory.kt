@@ -20,7 +20,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** One animation channel: a joint's translation/rotation/scale keyframes. */
-class AnimChannelData(val joint: Int, val path: String, val times: FloatArray, val values: FloatArray, val step: Boolean)
+class AnimChannelData(val joint: Int, val path: String, val times: FloatArray, val values: FloatArray, val step: Boolean, val cubic: Boolean = false)
 
 /** A named glTF animation clip (or a procedurally generated one). */
 class AnimationClipData(val name: String, val duration: Float, val channels: List<AnimChannelData>)
@@ -540,12 +540,13 @@ object MeshFactory {
         for ((ci, animAny) in root["animations"].asList().withIndex()) {
             val anim = animAny.asMap()
             val samplers = anim["samplers"].asList()
-            fun samplerData(si: Int): Triple<FloatArray, FloatArray, Boolean> {
+            fun samplerData(si: Int): Triple<FloatArray, FloatArray, Pair<Boolean, Boolean>> {
                 val smp = samplers.getOrNull(si)?.asMap() ?: throw IllegalArgumentException("glTF: bad sampler index")
                 val times = floats(smp["input"].asInt())
                 val values = floats(smp["output"].asInt())
-                val step = smp["interpolation"].asString("LINEAR") == "STEP"
-                return Triple(times, values, step)
+                val interp = smp["interpolation"].asString("LINEAR")
+                // CUBICSPLINE: output holds (in-tangent, value, out-tangent) per key.
+                return Triple(times, values, (interp == "STEP") to (interp == "CUBICSPLINE"))
             }
             val channels = mutableListOf<AnimChannelData>()
             var duration = 0f
@@ -555,10 +556,10 @@ object MeshFactory {
                 val ji = jointByNode[target["node"].asInt(-1)] ?: continue
                 val path = target["path"].asString()
                 if (path != "translation" && path != "rotation" && path != "scale") continue
-                val (times, values, step) = samplerData(ch["sampler"].asInt())
+                val (times, values, flags) = samplerData(ch["sampler"].asInt())
                 if (times.isEmpty() || values.isEmpty()) continue
                 duration = maxOf(duration, times.max())
-                channels.add(AnimChannelData(ji, path, times, values, step))
+                channels.add(AnimChannelData(ji, path, times, values, flags.first, flags.second))
             }
             val name = anim["name"].asString().ifEmpty { "clip$ci" }
             clips.add(AnimationClipData(name, duration, channels))

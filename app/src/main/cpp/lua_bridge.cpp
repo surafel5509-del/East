@@ -59,6 +59,10 @@ struct EastState {
     int namedLen = 0;
     char sceneLoads[512] = "";
     int sceneLen = 0;
+    // Animation commands, one per line: "play:<stateOrClip>", "param:<name>:<float>",
+    // "speed:<float>", "pause", "resume".
+    char animCmds[4096] = "";
+    int animLen = 0;
     char errBuf[1024] = "";
 };
 
@@ -260,6 +264,40 @@ int s_storageKeys(lua_State* L) {
     return 1;
 }
 
+void appendAnimCmd(EastState* s, const char* line) {
+    size_t len = strlen(line);
+    if (s->animLen + (int)len + 2 < (int)sizeof(s->animCmds)) {
+        memcpy(s->animCmds + s->animLen, line, len);
+        s->animLen += (int)len;
+        s->animCmds[s->animLen++] = '\n';
+        s->animCmds[s->animLen] = '\0';
+    }
+}
+
+int an_play(lua_State* L) {
+    char buf[256];
+    snprintf(buf, sizeof(buf), "play:%s", str(L, 1));
+    appendAnimCmd(self(L), buf);
+    return 0;
+}
+
+int an_setFloat(lua_State* L) {
+    char buf[256];
+    snprintf(buf, sizeof(buf), "param:%s:%g", str(L, 1), num(L, 2));
+    appendAnimCmd(self(L), buf);
+    return 0;
+}
+
+int an_setSpeed(lua_State* L) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "speed:%g", num(L, 1));
+    appendAnimCmd(self(L), buf);
+    return 0;
+}
+
+int an_pause(lua_State* L) { appendAnimCmd(self(L), "pause"); return 0; }
+int an_resume(lua_State* L) { appendAnimCmd(self(L), "resume"); return 0; }
+
 void setTableFunc(lua_State* L, const char* table, const char* name, lua_CFunction fn) {
     lua_getglobal(L, table);
     lua_pushcfunction(L, fn);
@@ -296,6 +334,11 @@ void registerApi(lua_State* L) {
     setTableFunc(L, "Object", "Translate", o_translate);
     setTableFunc(L, "Object", "SelfName", g_selfName);
     setTableFunc(L, "Scene", "Load", sc_load);
+    setTableFunc(L, "Anim", "Play", an_play);
+    setTableFunc(L, "Anim", "SetFloat", an_setFloat);
+    setTableFunc(L, "Anim", "SetSpeed", an_setSpeed);
+    setTableFunc(L, "Anim", "Pause", an_pause);
+    setTableFunc(L, "Anim", "Resume", an_resume);
     setTableFunc(L, "Scene", "GetSelfName", g_selfName);
 
     lua_pushcfunction(L, l_print);
@@ -537,6 +580,16 @@ Java_com_east_engine_lua_LuaRuntime_nativeGetSceneLoads(JNIEnv* env, jobject thi
     if (!s) return env->NewStringUTF("");
     jstring out = env->NewStringUTF(s->sceneLoads);
     s->sceneLen = 0; s->sceneLoads[0] = '\0';
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetAnimCmds(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s) return env->NewStringUTF("");
+    jstring out = env->NewStringUTF(s->animCmds);
+    s->animLen = 0; s->animCmds[0] = '\0';
     return out;
 }
 

@@ -8,6 +8,7 @@ import com.east.engine.lua.eastSaveStorage
 import com.east.engine.render.MeshFactory
 import java.io.File
 import com.east.engine.math.Vec3
+import com.east.engine.model.AnimMachineEvaluator
 import com.east.engine.model.GameObject
 import com.east.engine.model.Project
 import com.east.engine.model.Scene
@@ -61,6 +62,8 @@ class Runtime(
     /** Lua Storage backing store (mirrors the bridge map to [storageFile]). */
     val storage: StorageStore = StorageStore()
     private val skeletalDurations = HashMap<String, Float>()
+    private val skeletalClipDurations = HashMap<String, Map<String, Float>>()
+    val animEvaluators = HashMap<String, AnimMachineEvaluator>()
     var playing = false; var paused = false
     var time = 0f
     var axisH = 0f; var axisV = 0f
@@ -114,9 +117,26 @@ class Runtime(
                 if (clip == null) { onLog("error", "[${o.name}] Skeletal: asset has no animation clips"); continue }
                 if (sk.clip.isEmpty()) sk.clip = clip.name
                 skeletalDurations[o.id] = clip.duration
+                skeletalClipDurations[o.id] = bundle.second.associate { it.name to it.duration }
                 sk.time = 0f
             } catch (e: Exception) {
                 onLog("error", "[${o.name}] Skeletal import failed: ${e.message}")
+            }
+        }
+        // Animation state machines (entry state drives the Skeletal clip).
+        animEvaluators.clear()
+        for (o in scene.objects) {
+            val am = o.animMachine ?: continue
+            val ev = AnimMachineEvaluator(am)
+            animEvaluators[o.id] = ev
+            val sk = o.skeletal
+            if (sk == null) {
+                onLog("error", "[${o.name}] AnimMachine requires a Skeletal Animation component")
+            } else {
+                ev.currentState()?.let { st ->
+                    sk.clip = st.clip; sk.speed = st.speed; sk.loop = st.loop; sk.time = 0f
+                    sk.fromClip = ""; sk.blendLeft = 0f; sk.blendTotal = 0f
+                }
             }
         }
         luaStates.clear(); vsEngines.clear(); particlePools.clear(); navIndex.clear(); animBase.clear(); animBaseScale.clear()
@@ -157,7 +177,7 @@ class Runtime(
         if (!playing) return
         playing = false
         eastSaveStorage(storageFile, storage)
-        skeletalDurations.clear()
+        skeletalDurations.clear(); skeletalClipDurations.clear(); animEvaluators.clear()
         luaStates.values.forEach { it.close() }
         luaStates.clear(); vsEngines.clear()
         audio.stopAll()
@@ -213,6 +233,12 @@ class Runtime(
             rt.drainTones().forEach { (freq, dur) -> audio.playTone(freq, dur, 0.5f) }
             rt.drainNamedMoves().forEach { (name, delta) -> sc.findByName(name)?.let { it.transform.position += delta } }
             rt.drainSceneLoads().forEach { onSceneLoad(it) }
+        }
+
+        // 3a) Lua Anim commands (Anim.Play/SetFloat/SetSpeed/Pause/Resume).
+        for ((oid, lrt) in luaStates) {
+            val obj = sc.find(oid) ?: continue
+            for (cmd in lrt.drainAnimCmds()) applyAnimCmd(obj, cmd)
         }
 
         // 3b) Visual scripting Update events.
@@ -314,6 +340,9 @@ class Runtime(
                 "tone" -> if (a.nums.size >= 2) audio.playTone(a.nums[0], a.nums[1], 0.5f)
                 "setActive" -> if (a.nums.isNotEmpty()) o.active = a.nums[0] != 0f
                 "loadScene" -> onSceneLoad(a.text)
+                "animPlay" -> playAnim(o, a.text)
+                "animParam" -> if (a.nums.isNotEmpty()) setAnimParam(o, a.text, a.nums[0])
+                "animSpeed" -> if (a.nums.isNotEmpty()) setAnimSpeed(o, a.nums[0])
             }
         }
     }
@@ -342,21 +371,90 @@ class Runtime(
     }
 
 
-    /** Advance skeletal animation playheads (loop wrap or clamp at clip end). */
+    /** Play a clip (no machine) or request a state (with machine), crossfading when configured. */
+    fun playAnim(o: GameObject, stateOrClip: String) {
+        val sk = o.skeletal ?: return
+        val ev = animEvaluators[o.id]
+        if (ev != null) { ev.requestPlay(stateOrClip); return }
+        if (stateOrClip.isEmpty() || stateOrClip == sk.clip) return
+        switchClipWithBlend(sk, stateOrClip, sk.blendDuration)
+    }
+
+    private fun switchClipWithBlend(sk: com.east.engine.model.SkeletalDef, newClip: String, dur: Float) {
+        if (sk.clip.isNotEmpty() && sk.clip != newClip) {
+            sk.fromClip = sk.clip; sk.fromTime = sk.time
+        } else sk.fromClip = ""
+        sk.clip = newClip; sk.time = 0f
+        if (dur > 0f && sk.fromClip.isNotEmpty()) { sk.blendTotal = dur; sk.blendLeft = dur }
+        else { sk.blendTotal = 0f; sk.blendLeft = 0f; sk.fromClip = "" }
+    }
+
+    fun setAnimParam(o: GameObject, name: String, value: Float) {
+        val ev = animEvaluators[o.id]
+        if (ev != null) ev.setParam(name, value) else o.animMachine?.params?.set(name, value)
+    }
+
+    fun setAnimSpeed(o: GameObject, v: Float) {
+        val ev = animEvaluators[o.id]
+        if (ev != null) ev.currentState()?.speed = v
+        else o.skeletal?.speed = v
+    }
+
+    fun setAnimPlaying(o: GameObject, playing: Boolean) {
+        val ev = animEvaluators[o.id]
+        if (ev != null) ev.paused = !playing
+        else o.skeletal?.playing = playing
+    }
+
+    fun applyAnimCmd(o: GameObject, cmd: String) {
+        when {
+            cmd.startsWith("play:") -> playAnim(o, cmd.substring(5))
+            cmd.startsWith("param:") -> {
+                val rest = cmd.substring(6); val i = rest.lastIndexOf(':')
+                if (i > 0) setAnimParam(o, rest.substring(0, i), rest.substring(i + 1).toFloatOrNull() ?: 0f)
+            }
+            cmd.startsWith("speed:") -> setAnimSpeed(o, cmd.substring(6).toFloatOrNull() ?: 1f)
+            cmd == "pause" -> setAnimPlaying(o, false)
+            cmd == "resume" -> setAnimPlaying(o, true)
+        }
+    }
+
+    /** Advance skeletal playback: state-machine evaluation (when present) or free-running clips, plus crossfade countdown. */
     private fun stepSkeletal(dt: Float) {
         for (o in scene.objects) {
             val sk = o.skeletal ?: continue
-            if (!sk.playing || !o.active) continue
-            sk.time += dt * sk.speed
-            val dur = skeletalDurations[o.id] ?: 0f
-            if (dur > 0f) {
-                if (sk.loop) {
-                    sk.time %= dur
-                } else if (sk.time > dur) {
-                    sk.time = dur
+            if (!o.active) continue
+            val ev = animEvaluators[o.id]
+            if (ev != null) {
+                if (sk.playing && !ev.paused) {
+                    val prevClip = sk.clip; val prevTime = sk.time
+                    val tr = ev.update(dt, skeletalClipDurations[o.id] ?: emptyMap())
+                    val st = ev.currentState()
+                    if (tr != null && st != null) {
+                        sk.fromClip = prevClip; sk.fromTime = prevTime
+                        sk.clip = st.clip; sk.time = 0f
+                        if (tr.duration > 0f && prevClip.isNotEmpty()) { sk.blendTotal = tr.duration; sk.blendLeft = tr.duration }
+                        else { sk.blendTotal = 0f; sk.blendLeft = 0f; sk.fromClip = "" }
+                    } else {
+                        sk.time = ev.stateTime
+                    }
+                    if (st != null) { sk.speed = st.speed; sk.loop = st.loop }
+                    val dur = skeletalClipDurations[o.id]?.get(sk.clip) ?: 0f
+                    if (!sk.loop && dur > 0f && sk.time > dur) sk.time = dur
                 }
+            } else if (sk.playing) {
+                sk.time += dt * sk.speed
+                val dur = skeletalDurations[o.id] ?: 0f
+                if (dur > 0f) {
+                    if (sk.loop) sk.time %= dur
+                    else if (sk.time > dur) sk.time = dur
+                }
+                if (sk.time < 0f) sk.time = 0f
             }
-            if (sk.time < 0f) sk.time = 0f
+            if (sk.blendLeft > 0f) {
+                sk.blendLeft -= dt
+                if (sk.blendLeft <= 0f) { sk.blendLeft = 0f; sk.fromClip = ""; sk.blendTotal = 0f }
+            }
         }
     }
 

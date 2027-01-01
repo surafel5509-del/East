@@ -1,5 +1,10 @@
 # EAST Roadmap (honest status)
 
+## Done in v0.4
+- Animation state machines (states/transitions/params, exit-time + condition guards), pose crossfade blending, CUBICSPLINE Hermite sampling.
+- Lua Anim API (Play/SetFloat/SetSpeed/Pause/Resume) + visual-script ANIM_* nodes.
+- GPU-instanced billboard particles in the GL renderer (points fallback).
+
 ## Done in v0.3
 - Skeletal animation: glTF skin/clip import, GPU skinning (≤64 joints), skinned shadows, AnimationDef inspector, built-in procedural walk rig.
 - Lua Storage persistence API (bridge map + app-private JSON file, auto load/save with Play lifecycle).
@@ -26,8 +31,9 @@
 - Project templates (3D sandbox, 2D platformer), `.east.json` export/import,
   standalone Player activity, CI-built APK.
 
-## Next (v0.4 — not shipped yet)
-- Skeletal editor posing/blending and animation state machines; CUBICSPLINE tangents.
+## Next (v0.5 — not shipped yet)
+- Skeletal editor posing (bone gizmos), animation layers/avatar masks, root-motion extraction.
+- Second shadow-casting light (spot shadow map), texture compression pipeline.
 - GPU particle instancing, texture compression (KTX2), more shadow-casting lights.
 - Lua persistence API (save/load player progress), tile-sheet import.
 - FBX→glTF conversion path, mesh preview in Assets.

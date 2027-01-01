@@ -3,17 +3,24 @@ package com.east.engine.render
 import com.east.engine.math.Mat4
 import com.east.engine.math.Vec3
 import com.east.engine.math.quatSlerp
-import kotlin.math.max
 
 /**
- * Samples a [SkeletalData] skeleton at a clip-local time and produces the
- * per-joint skinning matrices (world * inverseBind) consumed by the GPU
- * skinning vertex shader. Pure Kotlin — unit-testable without GL.
+ * A sampled skeleton pose: per-joint local translation / quaternion / scale.
+ * Poses are the unit of blending — crossfades blend poses (lerp + slerp),
+ * never matrices, so proportions stay sane mid-transition.
+ */
+class Pose(val pos: Array<Vec3>, val rot: Array<FloatArray>, val scl: Array<Vec3>)
+
+/**
+ * Samples a [SkeletalData] skeleton and produces per-joint skinning matrices
+ * (world * inverseBind) for the GPU skinning shader. Pure Kotlin —
+ * unit-testable without GL.
  *
- * Sampling: each channel overrides one joint's local translation/rotation/
- * scale (starting from the rest pose), linearly interpolating vectors and
- * slerping quaternions between keyframes (STEP channels hold). World
- * matrices are composed parent-first; times wrap at the clip duration.
+ * Sampling: each channel overrides one joint's local TRS (starting from the
+ * rest pose) with LINEAR/STEP keyframe interpolation (quaternion slerp for
+ * rotations) or CUBICSPLINE Hermite interpolation for translation/scale
+ * (rotation tangents are approximated by slerp — glTF cubic rotation uses
+ * spherical tangents which this engine intentionally approximates).
  */
 class AnimationPlayer(val data: SkeletalData) {
 
@@ -29,53 +36,103 @@ class AnimationPlayer(val data: SkeletalData) {
         (0 until data.jointCount).sortedBy { dep(it) }.toIntArray()
     }
 
-    private val localsPos = Array(data.jointCount) { Vec3(0f, 0f, 0f) }
-    private val localsRot = Array(data.jointCount) { floatArrayOf(0f, 0f, 0f, 1f) }
-    private val localsScl = Array(data.jointCount) { Vec3(1f, 1f, 1f) }
     private val world = Array(data.jointCount) { Mat4.identity() }
 
-    /** Skin matrices for [clip] at time [t] (seconds). Null clip = rest pose. */
-    fun sample(clip: AnimationClipData?, t: Float): List<FloatArray> {
-        for (j in 0 until data.jointCount) {
-            localsPos[j] = data.restPos[j]
-            localsRot[j] = data.restRot[j]
-            localsScl[j] = data.restScale[j]
-        }
+    /** Sample [clip] at time [t] into a fresh [Pose]. [wrap]=true loops the clip; false clamps at the ends. */
+    fun samplePose(clip: AnimationClipData?, t: Float, wrap: Boolean = true): Pose {
+        val pos = Array(data.jointCount) { data.restPos[it] }
+        val rot = Array(data.jointCount) { data.restRot[it] }
+        val scl = Array(data.jointCount) { data.restScale[it] }
         if (clip != null && clip.channels.isNotEmpty()) {
-            val tt = if (clip.duration > 0f) {
-                var w = t % clip.duration
-                if (w < 0f) w += clip.duration
-                w
-            } else 0f
+            var tt = t
+            if (clip.duration > 0f) {
+                tt = if (wrap) {
+                    var w = t % clip.duration
+                    if (w < 0f) w += clip.duration
+                    w
+                } else t.coerceIn(0f, clip.duration)
+            } else tt = 0f
             for (ch in clip.channels) {
                 if (ch.joint !in 0 until data.jointCount) continue
-                val stride = when (ch.path) { "rotation" -> 4; else -> 3 }
-                if (ch.times.isEmpty() || ch.values.size < stride) continue
-                val seg = segment(ch.times, tt)
-                val v0 = seg.first; val v1 = seg.third
-                val isLerp = !ch.step && seg.second > 0f
-                when (ch.path) {
-                    "translation" -> {
-                        val a = vecAt(ch.values, v0, 3); val b = vecAt(ch.values, v1, 3)
-                        localsPos[ch.joint] = if (isLerp) lerpV(a, b, seg.second) else a
-                    }
-                    "scale" -> {
-                        val a = vecAt(ch.values, v0, 3); val b = vecAt(ch.values, v1, 3)
-                        localsScl[ch.joint] = if (isLerp) lerpV(a, b, seg.second) else a
-                    }
-                    "rotation" -> {
-                        val a = quatAt(ch.values, v0); val b = quatAt(ch.values, v1)
-                        localsRot[ch.joint] = if (isLerp) quatSlerp(a, b, seg.second) else a
-                    }
-                }
+                applyChannel(ch, tt, pos, rot, scl)
             }
         }
+        return Pose(pos, rot, scl)
+    }
+
+    private fun applyChannel(ch: AnimChannelData, t: Float, pos: Array<Vec3>, rot: Array<FloatArray>, scl: Array<Vec3>) {
+        val stride = if (ch.path == "rotation") 4 else 3
+        if (ch.times.isEmpty()) return
+        val seg = segment(ch.times, t)
+        val i0 = seg.first; val f = seg.second; val i1 = seg.third
+        val dtKey = if (i1 > i0) ch.times[i1] - ch.times[i0] else 0f
+        val isLerp = !ch.step && !ch.cubic && f > 0f
+        when (ch.path) {
+            "translation", "scale" -> {
+                val target = if (ch.path == "translation") pos else scl
+                target[ch.joint] = when {
+                    ch.cubic && f > 0f -> hermite(ch, i0, i1, f, dtKey, stride)
+                    isLerp -> lerpV(vecAt(ch.values, i0, stride, ch.cubic), vecAt(ch.values, i1, stride, ch.cubic), f)
+                    else -> vecAt(ch.values, i0, stride, ch.cubic)
+                }
+            }
+            "rotation" -> {
+                val a = quatAt(ch.values, i0, ch.cubic); val b = quatAt(ch.values, i1, ch.cubic)
+                rot[ch.joint] = if (!ch.step && f > 0f) quatSlerp(a, b, f) else a
+            }
+        }
+    }
+
+    /** Cubic Hermite between key i0 (out-tangent) and i1 (in-tangent). */
+    private fun hermite(ch: AnimChannelData, i0: Int, i1: Int, t: Float, dt: Float, stride: Int): Vec3 {
+        val v0 = vecAt(ch.values, i0, stride, true)
+        val v1 = vecAt(ch.values, i1, stride, true)
+        val out0 = vecAt(ch.values, i0, stride, true, part = 2)
+        val in1 = vecAt(ch.values, i1, stride, true, part = 0)
+        val t2 = t * t; val t3 = t2 * t
+        val h00 = 2f * t3 - 3f * t2 + 1f
+        val h10 = t3 - 2f * t2 + t
+        val h01 = -2f * t3 + 3f * t2
+        val h11 = t3 - t2
+        return Vec3(
+            h00 * v0.x + h10 * dt * out0.x + h01 * v1.x + h11 * dt * in1.x,
+            h00 * v0.y + h10 * dt * out0.y + h01 * v1.y + h11 * dt * in1.y,
+            h00 * v0.z + h10 * dt * out0.z + h01 * v1.z + h11 * dt * in1.z
+        )
+    }
+
+    /** Blend two poses: w=0 → [a], w=1 → [b]. Rotations slerp, vectors lerp. */
+    fun blendPoses(a: Pose, b: Pose, w: Float): Pose {
+        val ww = w.coerceIn(0f, 1f)
+        val n = data.jointCount
+        val pos = Array(n) { lerpV(a.pos[it], b.pos[it], ww) }
+        val scl = Array(n) { lerpV(a.scl[it], b.scl[it], ww) }
+        val rot = Array(n) { quatSlerp(a.rot[it], b.rot[it], ww) }
+        return Pose(pos, rot, scl)
+    }
+
+    /** Compose a pose into skinning matrices (world * inverseBind per joint). */
+    fun poseToSkin(pose: Pose): List<FloatArray> {
         for (j in order) {
-            val local = Mat4.fromQuatTRS(localsPos[j], localsRot[j], localsScl[j])
+            val local = Mat4.fromQuatTRS(pose.pos[j], pose.rot[j], pose.scl[j])
             val p = data.parents[j]
             world[j] = if (p in 0 until data.jointCount) Mat4.multiply(world[p], local) else local
         }
         return (0 until data.jointCount).map { j -> Mat4.multiply(world[j], data.inverseBind[j]) }
+    }
+
+
+    /** Convenience: skin matrices for a single clip (used by tests). */
+    fun sample(clip: AnimationClipData?, t: Float, wrap: Boolean = true): List<FloatArray> =
+        poseToSkin(samplePose(clip, t, wrap))
+
+    /** Crossfade: skin matrices blending [fromClip] at [fromT] into [clip] at [t] by [w] (0..1). */
+    fun sampleBlended(clip: AnimationClipData?, t: Float, wrap: Boolean, fromClip: AnimationClipData?, fromT: Float, w: Float): List<FloatArray> {
+        if (fromClip == null || w >= 1f) return sample(clip, t, wrap)
+        if (w <= 0f) return sample(fromClip, fromT, true)
+        val a = samplePose(fromClip, fromT, true)
+        val b = samplePose(clip, t, wrap)
+        return poseToSkin(blendPoses(a, b, w))
     }
 
     /** CPU skinning for one vertex — used by tests and as a reference for the GPU path. */
@@ -109,13 +166,19 @@ class AnimationPlayer(val data: SkeletalData) {
         return Triple(last, 0f, last)
     }
 
-    private fun vecAt(values: FloatArray, key: Int, stride: Int): Vec3 {
-        val o = minOf(key * stride, values.size - stride)
+    /**
+     * Vector at keyframe [key]. For CUBICSPLINE data, [part] selects
+     * 0=in-tangent, 1=value, 2=out-tangent within the key's 3*stride block.
+     */
+    private fun vecAt(values: FloatArray, key: Int, stride: Int, cubic: Boolean, part: Int = 1): Vec3 {
+        val block = if (cubic) key * stride * 3 + part * stride else key * stride
+        val o = block.coerceIn(0, maxOf(0, values.size - stride))
         return Vec3(values[o], values[o + 1], values[o + 2])
     }
 
-    private fun quatAt(values: FloatArray, key: Int): FloatArray {
-        val o = minOf(key * 4, values.size - 4)
+    private fun quatAt(values: FloatArray, key: Int, cubic: Boolean): FloatArray {
+        val block = if (cubic) key * 12 + 4 else key * 4
+        val o = block.coerceIn(0, maxOf(0, values.size - 4))
         return floatArrayOf(values[o], values[o + 1], values[o + 2], values[o + 3])
     }
 

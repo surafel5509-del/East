@@ -108,7 +108,12 @@ data class SkeletalDef(
     var speed: Float = 1f,
     var playing: Boolean = true,
     var loop: Boolean = true,
-    var time: Float = 0f           // runtime playhead (not serialized)
+    var blendDuration: Float = 0.25f, // crossfade seconds when the clip changes at runtime
+    var time: Float = 0f,             // runtime playhead (not serialized)
+    var fromClip: String = "",        // runtime crossfade source clip (not serialized)
+    var fromTime: Float = 0f,         // runtime crossfade source playhead (not serialized)
+    var blendLeft: Float = 0f,        // runtime crossfade countdown (not serialized)
+    var blendTotal: Float = 0f        // runtime crossfade length (not serialized)
 )
 
 data class CharacterDef(
@@ -236,7 +241,8 @@ class GameObject(
     var terrain: TerrainDef? = null,
     var character: CharacterDef? = null,
     var visualScript: VisualScriptDef? = null,
-    var skeletal: SkeletalDef? = null
+    var skeletal: SkeletalDef? = null,
+    var animMachine: AnimMachineDef? = null
 ) {
     fun deepCopy(): GameObject {
         val c = GameObject(id, name, parentId, active,
@@ -249,7 +255,14 @@ class GameObject(
         nav?.let { c.nav = it.copy(waypoints = it.waypoints.map { w -> w.copyMutable() }.toMutableList()) }
         c.ui = ui?.copy(); c.particles = particles?.copy()
         c.tilemap = tilemap?.let { TilemapDef(it.width, it.height, it.tileSize, it.tiles.toMutableList(), it.palette.toMutableList(), it.textureAssetId, it.tilePx) }
-        skeletal?.let { c.skeletal = it.copy(time = 0f) }
+        skeletal?.let { c.skeletal = it.copy(time = 0f, fromClip = "", fromTime = 0f, blendLeft = 0f, blendTotal = 0f) }
+        animMachine?.let { m ->
+            val nm = AnimMachineDef()
+            m.states.forEach { nm.states.add(it.copy()) }
+            m.transitions.forEach { nm.transitions.add(it.copy()) }
+            nm.params.putAll(m.params); nm.entryState = m.entryState
+            c.animMachine = nm
+        }
         terrain?.let { val t = TerrainDef(it.width, it.height, it.cellSize, it.heights.toMutableList(), it.material.copy(), it.version); c.terrain = t }
         c.character = character?.copy()
         visualScript?.let { vs ->
@@ -433,7 +446,15 @@ fun objectToMap(o: GameObject): Map<String, Any?> {
     o.particles?.let { m["particles"] = linkedMapOf("count" to it.count, "color" to it.color, "size" to it.size.toDouble(), "lifetime" to it.lifetime.toDouble(), "gravity" to it.gravity.toDouble(), "spread" to it.spread.toDouble(), "emitting" to it.emitting) }
     o.tilemap?.let { m["tilemap"] = linkedMapOf("width" to it.width, "height" to it.height, "tileSize" to it.tileSize.toDouble(), "tiles" to it.tiles.map { t -> t.toDouble() }, "palette" to it.palette, "tilePx" to it.tilePx, "textureAssetId" to (it.textureAssetId ?: "")) }
     o.terrain?.let { m["terrain"] = linkedMapOf("width" to it.width, "height" to it.height, "cellSize" to it.cellSize.toDouble(), "heights" to it.heights.map { h -> h.toDouble() }, "material" to materialToMap(it.material), "version" to it.version) }
-    o.skeletal?.let { m["skeletal"] = linkedMapOf("rig" to it.rig, "clip" to it.clip, "speed" to it.speed.toDouble(), "playing" to it.playing, "loop" to it.loop) }
+    o.skeletal?.let { m["skeletal"] = linkedMapOf("rig" to it.rig, "clip" to it.clip, "speed" to it.speed.toDouble(), "playing" to it.playing, "loop" to it.loop, "blendDuration" to it.blendDuration.toDouble()) }
+    o.animMachine?.let { am ->
+        m["animMachine"] = linkedMapOf(
+            "entry" to am.entryState,
+            "states" to am.states.map { linkedMapOf("name" to it.name, "clip" to it.clip, "speed" to it.speed.toDouble(), "loop" to it.loop) },
+            "transitions" to am.transitions.map { linkedMapOf("from" to it.from, "to" to it.to, "duration" to it.duration.toDouble(), "hasExitTime" to it.hasExitTime, "exitTime" to it.exitTime.toDouble(), "hasCondition" to it.hasCondition, "param" to it.param, "op" to it.op, "value" to it.value.toDouble()) },
+            "params" to am.params.mapValues { it.value.toDouble() }
+        )
+    }
     o.character?.let { m["character"] = linkedMapOf("speed" to it.speed.toDouble(), "jumpPower" to it.jumpPower.toDouble(), "enabled" to it.enabled) }
     o.visualScript?.let { vs -> m["visualScript"] = linkedMapOf(
         "nodes" to vs.nodes.map { n -> linkedMapOf<String, Any?>("id" to n.id, "type" to n.type, "x" to n.x.toDouble(), "y" to n.y.toDouble(), "params" to n.params) },
@@ -478,7 +499,16 @@ fun objectFromMap(m: Map<String, Any?>): GameObject {
     m["terrain"].asMap().let { if (it.isNotEmpty()) { val t = TerrainDef(it["width"].asInt(24), it["height"].asInt(24), it["cellSize"].asFloat(1f),
         it["heights"].asList().map { h -> h.asFloat() }.toMutableList(), materialFromMap(it["material"].asMap()), it["version"].asInt(0)); t.ensureHeights(); o.terrain = t } }
     m["character"].asMap().let { if (it.isNotEmpty()) o.character = CharacterDef(it["speed"].asFloat(4f), it["jumpPower"].asFloat(9f), it["enabled"].asBool(true)) }
-    m["skeletal"].asMap().let { if (it.isNotEmpty()) o.skeletal = SkeletalDef(it["rig"].asString(""), it["clip"].asString(""), it["speed"].asFloat(1f), it["playing"].asBool(true), it["loop"].asBool(true)) }
+    m["skeletal"].asMap().let { if (it.isNotEmpty()) o.skeletal = SkeletalDef(it["rig"].asString(""), it["clip"].asString(""), it["speed"].asFloat(1f), it["playing"].asBool(true), it["loop"].asBool(true), it["blendDuration"].asFloat(0.25f)) }
+    m["animMachine"].asMap().let { if (it.isNotEmpty()) {
+        val am = AnimMachineDef()
+        am.entryState = it["entry"].asString("")
+        it["states"].asList().forEach { st -> st.asMap().let { sm -> am.states.add(AnimStateDef(sm["name"].asString(), sm["clip"].asString(), sm["speed"].asFloat(1f), sm["loop"].asBool(true))) } }
+        it["transitions"].asList().forEach { tr -> tr.asMap().let { tm -> am.transitions.add(AnimTransitionDef(tm["from"].asString(), tm["to"].asString(), tm["duration"].asFloat(0.25f), tm["hasExitTime"].asBool(false), tm["exitTime"].asFloat(0.85f), tm["hasCondition"].asBool(false), tm["param"].asString(""), tm["op"].asString(">"), tm["value"].asFloat(0f))) } }
+        it["params"].asMap().forEach { (k, v) -> am.params[k] = v.asFloat() }
+        if (am.entryState.isEmpty()) am.entryState = am.states.firstOrNull()?.name ?: ""
+        o.animMachine = am
+    } }
     m["visualScript"].asMap().let { if (it.isNotEmpty()) {
         val vs = VisualScriptDef()
         it["nodes"].asList().forEach { n ->

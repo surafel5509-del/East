@@ -36,6 +36,12 @@ Command line: `./gradlew :app:assembleDebug` (generate the wrapper once with
 - **Tile sheets**: assign a sheet texture to a Tilemap and set Sheet tile px — painted values slice the image left→right, top→bottom.
 - **Mesh Info** button in Assets: vertex/triangle counts plus skin/clip summary for imported models.
 
+## What's new in v0.4
+- **Animation state machines**: add an *AnimMachine* component — named states (clip/speed/loop), transitions guarded by exit-time and/or float parameters, with crossfade blending. Drive params from Lua (`Anim.SetFloat("move", x)`, `Anim.Play("Run")`, `Anim.SetSpeed`, `Anim.Pause/Resume`) or visual-script nodes (**ANIM_PLAY / ANIM_SET_PARAM / ANIM_SPEED**). The template Walker now idles slowly and crossfades into a full walk as you push the joystick/WASD.
+- **Clip crossfading** everywhere: switching clips (`Anim.Play` on a plain Skeletal component) blends poses over the Skeletal **Blend** duration instead of popping.
+- **CUBICSPLINE** glTF samplers: Hermite interpolation for translation/scale (rotation uses slerp approximation).
+- **GPU-instanced particles**: 3D emitters now render as instanced camera-facing billboards (one draw call per emitter, soft round sprites, per-particle fade/growth) instead of GL points; falls back to points if the program fails to link.
+
 ## What works today (v0.1)
 
 The editor (landscape, touch-first):

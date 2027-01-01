@@ -108,3 +108,16 @@ Storage.Delete("best")
 for _, k in ipairs(Storage.Keys()) do print(k) end
 ```
 `Storage.Get` returns `nil` when the key is absent.
+
+
+## Anim (skeletal animation)
+```lua
+Anim.Play("Run")            -- state (with AnimMachine) or clip name; crossfades
+Anim.SetFloat("move", 0.8)  -- state-machine parameter
+Anim.SetSpeed(1.5)
+Anim.Pause()                -- Anim.Resume() to continue
+```
+With an AnimMachine component, `Anim.Play` requests a state and transitions
+declared in the machine supply the crossfade duration. Without a machine,
+`Anim.Play` switches the Skeletal clip directly. Visual scripting has
+matching ANIM_PLAY / ANIM_SET_PARAM / ANIM_SPEED nodes.
