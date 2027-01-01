@@ -41,12 +41,18 @@ jobs:
           echo "sdk.dir=$SDK_ROOT" > local.properties
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /tmp/licenses.log 2>&1
           tail -5 /tmp/licenses.log >> "$GITHUB_STEP_SUMMARY"
-          echo "::error::DIAG sdk=$SDKMANAGER root=$SDK_ROOT home=$HOME ANDROID_HOME=${ANDROID_HOME:-unset}"
-          ls "${SDK_ROOT:-/}" >> /tmp/sdk.log 2>&1
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579265" "cmake;3.22.1" >> /tmp/sdk.log 2>&1
+          echo "::error::DIAG sdk=$SDKMANAGER root=$SDK_ROOT"
+          java -version 2>&1 | while IFS= read -r line; do echo "::error::JAVA $line"; done
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version 2>&1 | while IFS= read -r line; do echo "::error::VER $line"; done
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" > /tmp/sdk1.log 2>&1
           EC=$?
-          echo "::error::sdkmanager exit=$EC"
-          tail -30 /tmp/sdk.log | while IFS= read -r line; do echo "::error::SDKLOG $line"; done
+          echo "::error::install-platforms exit=$EC"
+          tr '\r' '\n' < /tmp/sdk1.log | grep -v '^$' | head -40 | while IFS= read -r line; do echo "::error::SDK1 $line"; done
+          if [ $EC -ne 0 ]; then exit $EC; fi
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;26.3.11579265" "cmake;3.22.1" > /tmp/sdk2.log 2>&1
+          EC=$?
+          echo "::error::install-ndk exit=$EC"
+          tr '\r' '\n' < /tmp/sdk2.log | grep -v '^$' | head -40 | while IFS= read -r line; do echo "::error::SDK2 $line"; done
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           exit $EC
 
