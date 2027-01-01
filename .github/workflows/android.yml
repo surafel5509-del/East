@@ -40,6 +40,7 @@ jobs:
 
       - name: Unit tests
         run: |
+          set +e
           ./gradlew :app:testDebugUnitTest --stacktrace > /tmp/test.log 2>&1
           EC=$?
           if [ $EC -ne 0 ]; then
@@ -51,6 +52,7 @@ jobs:
 
       - name: Assemble debug APK (includes native Lua libeastlua.so)
         run: |
+          set +e
           ./gradlew :app:assembleDebug --stacktrace > /tmp/apk.log 2>&1
           EC=$?
           if [ $EC -ne 0 ]; then
