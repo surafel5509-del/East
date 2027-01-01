@@ -1,0 +1,485 @@
+// EAST Lua bridge: JNI <-> Lua 5.4 C API.
+//
+// One lua_State per scripted object. Kotlin owns the scene/physics/input;
+// before every Update() it copies self transform + input state into the
+// EastState struct below, Lua mutates pos/rot and queues requests
+// (velocity adds, tones, named-object moves, logs), and Kotlin applies
+// the queues after the call. No JNI callbacks from inside Lua.
+//
+// Sandbox: only base/string/math/table/utf8/coroutine libs are opened.
+// io, os, package, debug, dofile, loadfile, require are nilled out.
+
+#include <jni.h>
+#include <cstring>
+#include <cstdlib>
+#include <cstdio>
+
+extern "C" {
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+}
+
+namespace {
+
+constexpr int MAX_LOG = 16384;
+constexpr int MAX_TONES = 64;
+constexpr int MAX_VEL = 64;
+constexpr int MAX_NAMED = 64;
+
+struct EastState {
+    lua_State* L = nullptr;
+    char selfName[128] = "";
+    float pos[3] = {0, 0, 0};
+    float rot[3] = {0, 0, 0};
+    float axisH = 0, axisV = 0;
+    int grounded = 0;
+    int rayHit = 0;
+    float rayDist = 0;
+    char rayName[128] = "";
+    char keysCsv[512] = "";
+    char namesCsv[2048] = "";
+    char logBuf[MAX_LOG] = "";
+    int logLen = 0;
+    float tones[MAX_TONES][2] = {};
+    int toneCount = 0;
+    float velAdds[MAX_VEL][3] = {};
+    int velCount = 0;
+    float forceAdds[MAX_VEL][3] = {};
+    int forceCount = 0;
+    // "name|dx|dy|dz\n" lines, and scene load requests "name\n"
+    char namedMoves[4096] = "";
+    int namedLen = 0;
+    char sceneLoads[512] = "";
+    int sceneLen = 0;
+    char errBuf[1024] = "";
+};
+
+EastState* self(lua_State* L) {
+    void** space = static_cast<void**>(lua_getextraspace(L));
+    return static_cast<EastState*>(*space);
+}
+
+bool csvHas(const char* csv, const char* needle) {
+    if (!needle || !*needle) return false;
+    size_t nlen = strlen(needle);
+    const char* p = csv;
+    while (*p) {
+        const char* comma = strchr(p, ',');
+        size_t len = comma ? static_cast<size_t>(comma - p) : strlen(p);
+        if (len == nlen && strncmp(p, needle, nlen) == 0) return true;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return false;
+}
+
+void appendLog(EastState* s, const char* text) {
+    size_t len = strlen(text);
+    if (s->logLen + (int)len + 2 >= MAX_LOG) return;
+    memcpy(s->logBuf + s->logLen, text, len);
+    s->logLen += (int)len;
+    s->logBuf[s->logLen++] = '\n';
+    s->logBuf[s->logLen] = '\0';
+}
+
+float num(lua_State* L, int idx) { return (float)lua_tonumber(L, idx); }
+const char* str(lua_State* L, int idx) { return lua_tostring(L, idx) ?: ""; }
+
+/* ---- print / Log ---- */
+int l_print(lua_State* L) {
+    EastState* s = self(L);
+    char buf[1024] = "";
+    int top = lua_gettop(L);
+    for (int i = 1; i <= top; i++) {
+        const char* piece = luaL_tolstring(L, i, "");
+        if (i > 1) strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+        strncat(buf, piece ? piece : "", sizeof(buf) - strlen(buf) - 1);
+        lua_pop(L, 1);
+    }
+    appendLog(s, buf);
+    return 0;
+}
+
+/* ---- Transform ---- */
+int t_translate(lua_State* L) {
+    EastState* s = self(L);
+    s->pos[0] += num(L, 1); s->pos[1] += num(L, 2); s->pos[2] += num(L, 3);
+    return 0;
+}
+int t_setPosition(lua_State* L) {
+    EastState* s = self(L);
+    s->pos[0] = num(L, 1); s->pos[1] = num(L, 2); s->pos[2] = num(L, 3);
+    return 0;
+}
+int t_getPosition(lua_State* L) {
+    EastState* s = self(L);
+    lua_pushnumber(L, s->pos[0]); lua_pushnumber(L, s->pos[1]); lua_pushnumber(L, s->pos[2]);
+    return 3;
+}
+int t_rotateY(lua_State* L) { self(L)->rot[1] += num(L, 1); return 0; }
+int t_rotate(lua_State* L) {
+    EastState* s = self(L);
+    s->rot[0] += num(L, 1); s->rot[1] += num(L, 2); s->rot[2] += num(L, 3);
+    return 0;
+}
+int t_setRotation(lua_State* L) {
+    EastState* s = self(L);
+    s->rot[0] = num(L, 1); s->rot[1] = num(L, 2); s->rot[2] = num(L, 3);
+    return 0;
+}
+int t_getRotation(lua_State* L) {
+    EastState* s = self(L);
+    lua_pushnumber(L, s->rot[0]); lua_pushnumber(L, s->rot[1]); lua_pushnumber(L, s->rot[2]);
+    return 3;
+}
+
+/* ---- Input ---- */
+int i_getAxis(lua_State* L) {
+    EastState* s = self(L);
+    const char* axis = str(L, 1);
+    float v = 0;
+    if (strcmp(axis, "Horizontal") == 0) v = s->axisH;
+    else if (strcmp(axis, "Vertical") == 0) v = s->axisV;
+    lua_pushnumber(L, v);
+    return 1;
+}
+int i_isKeyPressed(lua_State* L) {
+    EastState* s = self(L);
+    lua_pushboolean(L, csvHas(s->keysCsv, str(L, 1)));
+    return 1;
+}
+
+/* ---- Physics / Rigidbody ---- */
+int p_isGrounded(lua_State* L) { lua_pushboolean(L, self(L)->grounded != 0); return 1; }
+int p_raycastDown(lua_State* L) {
+    EastState* s = self(L);
+    float maxDist = (float)luaL_optnumber(L, 1, 100.0);
+    bool hit = s->rayHit != 0 && s->rayDist <= maxDist;
+    lua_pushboolean(L, hit);
+    lua_pushnumber(L, hit ? s->rayDist : maxDist);
+    lua_pushstring(L, hit ? s->rayName : "");
+    return 3;
+}
+int rb_addVelocity(lua_State* L) {
+    EastState* s = self(L);
+    if (s->velCount < MAX_VEL) {
+        s->velAdds[s->velCount][0] = num(L, 1);
+        s->velAdds[s->velCount][1] = num(L, 2);
+        s->velAdds[s->velCount][2] = num(L, 3);
+        s->velCount++;
+    }
+    return 0;
+}
+int rb_addForce(lua_State* L) {
+    EastState* s = self(L);
+    if (s->forceCount < MAX_VEL) {
+        s->forceAdds[s->forceCount][0] = num(L, 1);
+        s->forceAdds[s->forceCount][1] = num(L, 2);
+        s->forceAdds[s->forceCount][2] = num(L, 3);
+        s->forceCount++;
+    }
+    return 0;
+}
+
+/* ---- Audio ---- */
+int a_playTone(lua_State* L) {
+    EastState* s = self(L);
+    if (s->toneCount < MAX_TONES) {
+        s->tones[s->toneCount][0] = num(L, 1);
+        s->tones[s->toneCount][1] = (float)luaL_optnumber(L, 2, 0.5);
+        s->toneCount++;
+    }
+    return 0;
+}
+
+/* ---- GameObject / Object / Scene ---- */
+int g_selfName(lua_State* L) { lua_pushstring(L, self(L)->selfName); return 1; }
+int g_find(lua_State* L) {
+    EastState* s = self(L);
+    lua_pushboolean(L, csvHas(s->namesCsv, str(L, 1)) || strcmp(str(L, 1), s->selfName) == 0);
+    return 1;
+}
+int o_translate(lua_State* L) {
+    EastState* s = self(L);
+    const char* name = str(L, 1);
+    if (strcmp(name, s->selfName) == 0) {
+        s->pos[0] += num(L, 2); s->pos[1] += num(L, 3); s->pos[2] += num(L, 4);
+        return 0;
+    }
+    char line[256];
+    snprintf(line, sizeof(line), "%s|%g|%g|%g\n", name, num(L, 2), num(L, 3), num(L, 4));
+    size_t len = strlen(line);
+    if (s->namedLen + (int)len < (int)sizeof(s->namedMoves)) {
+        memcpy(s->namedMoves + s->namedLen, line, len);
+        s->namedLen += (int)len; s->namedMoves[s->namedLen] = '\0';
+    }
+    return 0;
+}
+int sc_load(lua_State* L) {
+    EastState* s = self(L);
+    const char* name = str(L, 1);
+    size_t len = strlen(name);
+    if (s->sceneLen + (int)len + 2 < (int)sizeof(s->sceneLoads)) {
+        memcpy(s->sceneLoads + s->sceneLen, name, len);
+        s->sceneLen += (int)len;
+        s->sceneLoads[s->sceneLen++] = '\n'; s->sceneLoads[s->sceneLen] = '\0';
+    }
+    return 0;
+}
+
+void setTableFunc(lua_State* L, const char* table, const char* name, lua_CFunction fn) {
+    lua_getglobal(L, table);
+    lua_pushcfunction(L, fn);
+    lua_setfield(L, -2, name);
+    lua_pop(L, 1);
+}
+
+void registerApi(lua_State* L) {
+    const char* tables[] = {"Transform", "Input", "Physics", "Rigidbody", "Audio", "GameObject", "Object", "Scene"};
+    for (auto t : tables) { lua_newtable(L); lua_setglobal(L, t); }
+
+    setTableFunc(L, "Transform", "Translate", t_translate);
+    setTableFunc(L, "Transform", "SetPosition", t_setPosition);
+    setTableFunc(L, "Transform", "GetPosition", t_getPosition);
+    setTableFunc(L, "Transform", "RotateY", t_rotateY);
+    setTableFunc(L, "Transform", "Rotate", t_rotate);
+    setTableFunc(L, "Transform", "SetRotation", t_setRotation);
+    setTableFunc(L, "Transform", "GetRotation", t_getRotation);
+
+    setTableFunc(L, "Input", "GetAxis", i_getAxis);
+    setTableFunc(L, "Input", "IsKeyPressed", i_isKeyPressed);
+    setTableFunc(L, "Input", "IsKeyDown", i_isKeyPressed);
+
+    setTableFunc(L, "Physics", "IsGrounded", p_isGrounded);
+    setTableFunc(L, "Physics", "RaycastDown", p_raycastDown);
+
+    setTableFunc(L, "Rigidbody", "AddVelocity", rb_addVelocity);
+    setTableFunc(L, "Rigidbody", "AddForce", rb_addForce);
+
+    setTableFunc(L, "Audio", "PlayTone", a_playTone);
+
+    setTableFunc(L, "GameObject", "SelfName", g_selfName);
+    setTableFunc(L, "GameObject", "Find", g_find);
+    setTableFunc(L, "Object", "Translate", o_translate);
+    setTableFunc(L, "Object", "SelfName", g_selfName);
+    setTableFunc(L, "Scene", "Load", sc_load);
+    setTableFunc(L, "Scene", "GetSelfName", g_selfName);
+
+    lua_pushcfunction(L, l_print);
+    lua_setglobal(L, "print");
+    lua_pushcfunction(L, l_print);
+    lua_setglobal(L, "Log");
+}
+
+EastState* fromHandle(jlong h) { return reinterpret_cast<EastState*>(static_cast<uintptr_t>(h)); }
+jlong toHandle(EastState* s) { return static_cast<jlong>(reinterpret_cast<uintptr_t>(s)); }
+
+bool callIfFunction(EastState* s, const char* fn, int nargs) {
+    lua_State* L = s->L;
+    lua_getglobal(L, fn);
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return true; }
+    if (lua_pcall(L, nargs, 0, 0) != LUA_OK) {
+        snprintf(s->errBuf, sizeof(s->errBuf), "%s: %s", fn, lua_tostring(L, -1) ?: "?");
+        lua_pop(L, 1);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT jlong JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeCreate(JNIEnv* env, jobject thiz, jstring jname) {
+    (void)env; (void)thiz;
+    auto* s = new EastState();
+    const char* name = jname ? env->GetStringUTFChars(jname, nullptr) : "";
+    snprintf(s->selfName, sizeof(s->selfName), "%s", name ? name : "");
+    if (jname && name) env->ReleaseStringUTFChars(jname, name);
+
+    s->L = luaL_newstate();
+    if (!s->L) { delete s; return 0; }
+    void** space = static_cast<void**>(lua_getextraspace(s->L));
+    *space = s;
+
+    // Open sandboxed libs only.
+    luaopen_base(s->L);
+    luaopen_string(s->L);
+    luaopen_math(s->L);
+    luaopen_table(s->L);
+    luaopen_utf8(s->L);
+    luaopen_coroutine(s->L);
+    // Remove anything dangerous that base may have exposed.
+    const char* banned[] = {"io", "os", "package", "debug", "dofile", "loadfile", "require", nullptr};
+    for (int i = 0; banned[i]; i++) {
+        lua_pushnil(s->L);
+        lua_setglobal(s->L, banned[i]);
+    }
+    registerApi(s->L);
+    return toHandle(s);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeLoad(JNIEnv* env, jobject thiz, jlong h, jstring jsrc) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s || !s->L) return JNI_FALSE;
+    const char* src = env->GetStringUTFChars(jsrc, nullptr);
+    int status = luaL_loadstring(s->L, src ? src : "");
+    env->ReleaseStringUTFChars(jsrc, src);
+    if (status != LUA_OK) {
+        snprintf(s->errBuf, sizeof(s->errBuf), "%s", lua_tostring(s->L, -1) ?: "load error");
+        lua_pop(s->L, 1);
+        return JNI_FALSE;
+    }
+    if (lua_pcall(s->L, 0, 0, 0) != LUA_OK) {
+        snprintf(s->errBuf, sizeof(s->errBuf), "%s", lua_tostring(s->L, -1) ?: "runtime error");
+        lua_pop(s->L, 1);
+        return JNI_FALSE;
+    }
+    s->errBuf[0] = '\0';
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeCallStart(JNIEnv* env, jobject thiz, jlong h) {
+    (void)env; (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s || !s->L) return JNI_FALSE;
+    return callIfFunction(s, "Start", 0) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeCallUpdate(
+        JNIEnv* env, jobject thiz, jlong h, jfloat dt,
+        jfloatArray jtransform, jfloat axisH, jfloat axisV,
+        jboolean grounded, jboolean rayHit, jfloat rayDist, jstring jrayName,
+        jstring jkeys, jstring jnames) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s || !s->L) return JNI_FALSE;
+
+    float tr[6] = {0, 0, 0, 0, 0, 0};
+    if (jtransform && env->GetArrayLength(jtransform) >= 6) env->GetFloatArrayRegion(jtransform, 0, 6, tr);
+    memcpy(s->pos, tr, sizeof(s->pos));
+    memcpy(s->rot, tr + 3, sizeof(s->rot));
+    s->axisH = axisH; s->axisV = axisV;
+    s->grounded = grounded ? 1 : 0;
+    s->rayHit = rayHit ? 1 : 0;
+    s->rayDist = rayDist;
+
+    auto copyStr = [&](jstring js, char* dst, size_t cap) {
+        dst[0] = '\0';
+        if (!js) return;
+        const char* c = env->GetStringUTFChars(js, nullptr);
+        if (c) { snprintf(dst, cap, "%s", c); env->ReleaseStringUTFChars(js, c); }
+    };
+    copyStr(jrayName, s->rayName, sizeof(s->rayName));
+    copyStr(jkeys, s->keysCsv, sizeof(s->keysCsv));
+    copyStr(jnames, s->namesCsv, sizeof(s->namesCsv));
+
+    lua_pushnumber(s->L, dt);
+    lua_setglobal(s->L, "deltaTime");
+
+    bool ok = callIfFunction(s, "Update", 1);
+
+    tr[0] = s->pos[0]; tr[1] = s->pos[1]; tr[2] = s->pos[2];
+    tr[3] = s->rot[0]; tr[4] = s->rot[1]; tr[5] = s->rot[2];
+    if (jtransform) env->SetFloatArrayRegion(jtransform, 0, 6, tr);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeCallCollision(JNIEnv* env, jobject thiz, jlong h, jstring jother) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s || !s->L) return JNI_FALSE;
+    const char* other = env->GetStringUTFChars(jother, nullptr);
+    lua_pushstring(s->L, other ? other : "");
+    env->ReleaseStringUTFChars(jother, other);
+    bool ok = callIfFunction(s, "OnCollisionEnter", 1);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetLogs(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s) return env->NewStringUTF("");
+    jstring out = env->NewStringUTF(s->logBuf);
+    s->logLen = 0; s->logBuf[0] = '\0';
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetError(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    return env->NewStringUTF(s ? s->errBuf : "no state");
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetTones(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    int n = s ? s->toneCount : 0;
+    jfloatArray arr = env->NewFloatArray(n * 2);
+    if (s && n > 0) env->SetFloatArrayRegion(arr, 0, n * 2, &s->tones[0][0]);
+    if (s) s->toneCount = 0;
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetVelAdds(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    int n = s ? s->velCount : 0;
+    jfloatArray arr = env->NewFloatArray(n * 3);
+    if (s && n > 0) env->SetFloatArrayRegion(arr, 0, n * 3, &s->velAdds[0][0]);
+    if (s) s->velCount = 0;
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetForceAdds(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    int n = s ? s->forceCount : 0;
+    jfloatArray arr = env->NewFloatArray(n * 3);
+    if (s && n > 0) env->SetFloatArrayRegion(arr, 0, n * 3, &s->forceAdds[0][0]);
+    if (s) s->forceCount = 0;
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetNamedMoves(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s) return env->NewStringUTF("");
+    jstring out = env->NewStringUTF(s->namedMoves);
+    s->namedLen = 0; s->namedMoves[0] = '\0';
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeGetSceneLoads(JNIEnv* env, jobject thiz, jlong h) {
+    (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s) return env->NewStringUTF("");
+    jstring out = env->NewStringUTF(s->sceneLoads);
+    s->sceneLen = 0; s->sceneLoads[0] = '\0';
+    return out;
+}
+
+JNIEXPORT void JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeDestroy(JNIEnv* env, jobject thiz, jlong h) {
+    (void)env; (void)thiz;
+    EastState* s = fromHandle(h);
+    if (!s) return;
+    if (s->L) lua_close(s->L);
+    delete s;
+}
+
+} // extern "C"

@@ -1,0 +1,98 @@
+# EAST Lua API Reference
+
+Lua **5.4.7** (vendored from lua/lua, MIT), one sandboxed VM per scripted object.
+Base/string/math/table/utf8/coroutine libraries are available.
+`io`, `os`, `package`, `debug`, `dofile`, `loadfile`, `require` are **nil** in the sandbox.
+
+## Lifecycle
+
+```lua
+function Start()
+  print("Hello")          -- goes to the editor Console (Play mode)
+end
+
+function Update(dt)       -- dt in seconds
+end
+
+function OnCollisionEnter(otherName)  -- new physics contact (incl. triggers)
+end
+```
+
+UI buttons call `OnCollisionEnter("UI:<text>")` on every scripted object —
+handle it like:
+
+```lua
+function OnCollisionEnter(other)
+  if other == "UI:Tap me" then print("button!") end
+end
+```
+
+## Transform (your object)
+
+| Call | Returns |
+|---|---|
+| `Transform.Translate(x, y, z)` | — (relative move) |
+| `Transform.SetPosition(x, y, z)` | — |
+| `Transform.GetPosition()` | `x, y, z` |
+| `Transform.RotateY(degrees)` | — |
+| `Transform.Rotate(xDeg, yDeg, zDeg)` | — |
+| `Transform.SetRotation(x, y, z)` | — |
+| `Transform.GetRotation()` | `x, y, z` |
+
+## Input
+
+| Call | Returns |
+|---|---|
+| `Input.GetAxis("Horizontal")` | −1..1 (A/D, arrows, joystick X) |
+| `Input.GetAxis("Vertical")` | −1..1 (W/S, arrows, joystick Y) |
+| `Input.IsKeyPressed("Space")` / `IsKeyDown` | boolean — W A S D, Space, Up/Down/Left/Right |
+
+## Physics / Rigidbody
+
+| Call | Returns |
+|---|---|
+| `Physics.IsGrounded()` | boolean (support below, from last physics step) |
+| `Physics.RaycastDown(maxDist)` | `hit, dist, objectName` (ray from object centre down) |
+| `Rigidbody.AddVelocity(x, y, z)` | instant velocity change |
+| `Rigidbody.AddForce(x, y, z)` | force queued for this frame (÷ mass, ×dt) |
+
+## Audio
+
+| Call | Returns |
+|---|---|
+| `Audio.PlayTone(freqHz, durationSec)` | — one-shot synthesized tone |
+| `Audio.PlayTone(freqHz)` | 0.5 s |
+
+## Objects & scenes
+
+| Call | Returns |
+|---|---|
+| `GameObject.SelfName()` | your object's name |
+| `GameObject.Find(name)` | boolean (exists in scene) |
+| `Object.Translate(name, x, y, z)` | move any object by name (self = fast path) |
+| `Scene.Load(name)` | switch to scene by name (applied after this frame) |
+| `print(...)`, `Log(...)` | console output |
+
+Global: `deltaTime` (same value passed to `Update`).
+
+## Example (the bundled 3D template player)
+
+```lua
+local speed = 6.0
+function Start() print("Welcome to EAST Engine!") end
+function Update(dt)
+  local mx = Input.GetAxis("Horizontal")
+  local mz = Input.GetAxis("Vertical")
+  if mx ~= 0 or mz ~= 0 then
+    Transform.Translate(mx * speed * dt, 0, -mz * speed * dt)
+    Transform.RotateY(120 * dt * mz)
+  end
+end
+function OnCollisionEnter(otherName) print("Collision with " .. otherName) end
+```
+
+## Error handling
+
+Load errors are reported in the Console when you press Play or **Check syntax**
+in the Inspector. A runtime error in `Update` disables that object's script
+and logs the Lua error — other objects keep running.

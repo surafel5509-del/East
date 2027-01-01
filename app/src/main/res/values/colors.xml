@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="east_bg">#0d1622</color>
+    <color name="east_panel">#16222f</color>
+    <color name="east_panel2">#1d2c3d</color>
+    <color name="east_accent">#2f9e8f</color>
+    <color name="east_text">#dbe7f3</color>
+    <color name="east_text_dim">#7f95ab</color>
+    <color name="east_border">#24374c</color>
+    <color name="east_warn">#ffb84d</color>
+    <color name="east_error">#ff6b5e</color>
+    <color name="east_ok">#5ee08a</color>
+</resources>

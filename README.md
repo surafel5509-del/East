@@ -1,1 +1,115 @@
-# East
+# EAST Game Engine (Android)
+
+**EAST** is an Android-first 2D & 3D game engine and touch editor, built as a native
+Android app (Kotlin + OpenGL ES 3.0 + Lua 5.4 via NDK). It is not a web page and
+not a UI mockup: the editor viewport is a real GPU renderer, physics is a real
+impulse solver, and scripts run in a real embedded Lua 5.4 VM.
+
+Platform: Android API 26+ (OpenGL ES 3.0). Build status: see the
+[Build EAST APK workflow](.github/workflows/android.yml) in the Actions tab.
+
+## Get the APK
+
+The APK is built by GitHub Actions (the sandbox used to write the code has no
+Android SDK, so builds are verified in CI — we never claim an APK we haven't built):
+
+1. Open this repo on GitHub → **Actions** → latest **Build EAST APK** run.
+2. Download the **`EAST-engine-debug-apk`** artifact → unzip → `app-debug.apk`.
+3. Sideload it on an Android phone/tablet (API 26+, OpenGL ES 3.0), landscape.
+
+Or build it yourself: open the repo root in **Android Studio** (Ladybug or newer),
+let it sync (Gradle 8.9 / AGP 8.5.2 / Kotlin 2.0.20 / JDK 17 / NDK 26), run ▶.
+Command line: `./gradlew :app:assembleDebug` (generate the wrapper once with
+`gradle wrapper --gradle-version 8.9` if `gradlew` is missing).
+
+## What works today (v0.1)
+
+The editor (landscape, touch-first):
+
+- **Toolbar**: Save (autosaves too), Undo/Redo (snapshot history), Play/Pause/Stop,
+  2D/3D viewport toggle, tool menu (Hand/Move/Rotate/Scale gizmos, Tile paint), +Object.
+- **Hierarchy**: parent–child tree, tap to select, long-press for Duplicate/Rename/Delete,
+  component tags per object. Inspector can re-parent objects.
+- **Inspector**: live editing of Transform, Sprite 2D, Mesh 3D, PBR Material
+  (metallic/roughness/emission/shader kind/texture), Light, Camera, Physics
+  (body type, collider, restitution/friction/trigger/layer), **Lua script editor
+  with syntax checker**, Animation clips, Audio source, Navigation waypoints,
+  in-game UI elements, Particles, Tilemap. Components can be added/removed.
+- **3D viewport**: OpenGL ES 3.0 forward renderer — GGX PBR, PCF shadow map,
+  point lights, sky gradient + sun, fog, ACES tonemapping, frustum culling,
+  editor grid, selection box + XYZ gizmo, collider debug view. One-finger orbit,
+  two-finger pinch/pan, tap-pick, long-press menu, drag-to-move/rotate/scale the selection.
+- **2D viewport**: Canvas renderer — tilemaps (paintable with the Tile tool),
+  patterned/imported sprites with animation frames, parallax hills, particles,
+  grid + collider debug. One-finger pan, pinch zoom, tap select.
+- **Play mode**: physics + Lua + navigation + animation + particles + spatial
+  audio run for real; Stop restores the edited scene. On-screen joystick + JUMP
+  button feed Lua `Input`; WASD/arrows/Space work too.
+- **Bottom panels**: Console (engine + Lua errors/logs), Assets (import images,
+  `.lua` scripts, OBJ/glTF models as project assets; prefabs: save & instantiate),
+  Profiler (FPS, draw calls, triangles, bodies, heap), Build/Settings
+  (export/import `.east.json`, new-project templates, quality presets, orientation).
+
+**Physics**: 2D rigid bodies (circle/AABB vs bodies and solid tiles) and 3D
+sphere/AABB colliders — gravity, restitution, friction, triggers with
+`OnCollisionEnter`, kinematic bodies, raycasts, plus A\* pathfinding over the
+tilemap grid for nav agents.
+
+**Lua 5.4.7** (vendored `lua/lua`, MIT): one sandboxed VM per scripted object.
+`Start()`, `Update(dt)`, `OnCollisionEnter(name)`; APIs `Transform`, `Input`,
+`Physics`, `Rigidbody`, `Audio`, `GameObject`, `Object`, `Scene`, `print`.
+No `io`/`os`/`package`/`debug` in the sandbox. Full reference: [docs/LUA_API.md](docs/LUA_API.md).
+
+**Audio**: synthesized sources via AudioTrack — one-shots from Lua
+(`Audio.PlayTone`) and looping `Audio Source` components with distance attenuation.
+
+**Import**: images (PNG/JPG/etc. → sprite/albedo textures), `.lua` scripts,
+OBJ meshes, and glTF/GLB-style JSON glTF with embedded buffers (external `.bin`
+buffers are rejected with an explanation until the pipeline phase lands).
+
+**Projects**: `.east.json` (JSON) holds scenes, settings, assets and prefabs.
+Templates: 3D Sandbox (PBR scene, falling crates, patrol bot, Lua player) and
+2D Platformer (tilemap, coin triggers, jumping hero, A\* patrol).
+
+**Standalone player**: `PlayerActivity` runs a project with no editor chrome.
+To ship your game: export `.east.json` from the editor, copy it to
+`app/src/main/assets/player_project.json` in your copy of this project, build —
+the resulting APK *is* your game (joystick/UI/physics/Lua included).
+
+## How to use (quick start)
+
+1. Install the APK, rotate to landscape.
+2. Press **▶ Play**. In the 3D template, move with WASD or the joystick.
+   In the 2D template (`Scenes → New Scene: 2D template`, or +Object → Tilemap etc.),
+   A/D + Space jump onto platforms and collect coins.
+3. Tap an object → Inspector → edit Transform/Material/Physics, or tap **+ Component → Lua**,
+   write a script, **Check syntax**, Play.
+4. **Save** keeps your project on-device; **Build tab → Export .east.json** shares the file.
+
+## Architecture
+
+```
+app/src/main/java/com/east/engine/
+  MainActivity.kt/Panels...  editor workbench (Views, touch gestures)
+  PlayerActivity.kt          standalone player
+  model/                     scene graph, components, templates, JSON codec
+  math/                      Vec3/Mat4, rays          (pure Kotlin, unit-tested)
+  physics/                   impulse solver 2D+3D, raycast, A*   (unit-tested)
+  render/                    GLES3 renderer, mesh factory, OBJ/glTF import, 2D canvas view
+  lua/                       JNI LuaRuntime
+  audio/                     AudioTrack synth engine
+  engine/Runtime.kt          play-mode coordinator (Lua+physics+nav+anim+particles)
+app/src/main/cpp/            lua_bridge.cpp (JNI) + vendored Lua 5.4.7 subset
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design notes and
+[docs/ROADMAP.md](docs/ROADMAP.md) for what's intentionally next
+(skeletal animation, FBX pipeline, terrain sculpting, visual scripting node
+graph, in-editor APK signing) — those are **not** claimed in v0.1.
+
+## Tests
+
+`./gradlew :app:testDebugUnitTest` — math, physics resting/bounce/trigger/raycast,
+A\*, scene JSON round-trips, OBJ/glTF parsing. CI runs them on every push.
+
+License: project code MIT; vendored Lua MIT (lua/lua); AndroidX/Apache-2.0 deps as-is.
