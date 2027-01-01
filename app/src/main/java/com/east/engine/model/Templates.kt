@@ -60,19 +60,20 @@ object Templates {
         s.settings.skyTop = "#274b73"; s.settings.skyBottom = "#9fd4ff"; s.settings.gravity = -22f
         val tm = TilemapDef(width = 40, height = 12, tileSize = 1f)
         tm.ensureTiles()
-        for (x in 0 until 40) { tm.set(x, 10, 1); tm.set(x, 11, 2) }
-        for (x in 6..9) tm.set(x, 7, 1)
+        // Tile y grows upward (world). Ground = rows 0-1, platforms above.
+        for (x in 0 until 40) { tm.set(x, 0, 2); tm.set(x, 1, 1) }
+        for (x in 6..9) tm.set(x, 3, 1)
         for (x in 16..19) tm.set(x, 5, 1)
-        for (x in 26..29) tm.set(x, 8, 1)
+        for (x in 26..29) tm.set(x, 4, 1)
         s.objects.addAll(listOf(
             GameObject(name = "Main Camera 2D", transform = TransformDef(Vec3(10f, 6f, 10f), Vec3(), Vec3(1f, 1f, 1f)),
                 camera = CameraDef(orthographic = true, isMain = true)),
             GameObject(name = "Tilemap", tilemap = tm),
-            GameObject(name = "Hero", transform = TransformDef(Vec3(2f, 3f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
+            GameObject(name = "Hero", transform = TransformDef(Vec3(2f, 3.5f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
                 sprite = SpriteDef("#2f7fe0", "hero", null, 4, false),
                 physics = phys { collider = ColliderType.BOX; size = Vec3(0.4f, 0.5f, 0.4f); restitution = 0.05f },
                 script = ScriptDef(DEFAULT_PLAYER_SCRIPT_2D)),
-            GameObject(name = "Coin 1", transform = TransformDef(Vec3(8f, 9f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
+            GameObject(name = "Coin 1", transform = TransformDef(Vec3(8f, 4.9f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
                 sprite = SpriteDef("#ffd75e", "coin", null, 6, false),
                 animation = AnimationDef("bob", 2f, true),
                 physics = phys { bodyType = BodyType.STATIC; collider = ColliderType.CIRCLE; size = Vec3(0.35f, 0.35f, 0.35f); isTrigger = true; useGravity = false }),
@@ -80,11 +81,11 @@ object Templates {
                 sprite = SpriteDef("#ffd75e", "coin", null, 6, false),
                 animation = AnimationDef("bob", 2f, true),
                 physics = phys { bodyType = BodyType.STATIC; collider = ColliderType.CIRCLE; size = Vec3(0.35f, 0.35f, 0.35f); isTrigger = true; useGravity = false }),
-            GameObject(name = "Enemy", transform = TransformDef(Vec3(20f, 10.6f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
+            GameObject(name = "Enemy", transform = TransformDef(Vec3(20f, 2.5f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
                 sprite = SpriteDef("#d95f4b", "enemy", null, 4, false),
                 physics = phys { bodyType = BodyType.KINEMATIC; useGravity = false; size = Vec3(0.4f, 0.4f, 0.4f) },
-                nav = NavDef(mutableListOf(Vec3(20f, 10.6f, 0f), Vec3(30f, 10.6f, 0f)), 1.6f, true)),
-            GameObject(name = "Sparkles", transform = TransformDef(Vec3(12f, 10f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
+                nav = NavDef(mutableListOf(Vec3(20f, 2.5f, 0f), Vec3(30f, 2.5f, 0f)), 1.6f, true)),
+            GameObject(name = "Sparkles", transform = TransformDef(Vec3(12f, 5f, 0f), Vec3(), Vec3(1f, 1f, 1f)),
                 particles = ParticleDef(60, "#9fe8ff", 0.08f, 1.2f, 1.5f, 3f, true)),
             GameObject(name = "Hint UI", ui = UiDef("label", "2D Platformer - A/D move, Space jump", 15, "#ffffff", "#55000000"))
         ))
