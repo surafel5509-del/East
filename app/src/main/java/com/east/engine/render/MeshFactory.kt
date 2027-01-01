@@ -690,7 +690,6 @@ object MeshFactory {
             var side = d.cross(Vec3(0f, 0f, 1f))
             if (side.length() < 1e-4f) side = d.cross(Vec3(1f, 0f, 0f))
             val s1 = side.normalized(); val s2 = d.cross(s1).normalized()
-            val base0 = pos.size / 3
             val hl = len / 2f; val hw = w / 2f; val ht = t / 2f
             fun corner(l: Float, u: Float, v: Float): List<Float> {
                 val p = mid + d * l + s1 * u + s2 * v
@@ -710,7 +709,6 @@ object MeshFactory {
             quad(corner(-hl, -hw, -ht), corner(-hl, -hw, ht), corner(-hl, hw, ht), corner(-hl, hw, -ht), -d)
             quad(corner(-hl, hw, ht), corner(hl, hw, ht), corner(hl, hw, -ht), corner(-hl, hw, -ht), s1)
             quad(corner(-hl, -hw, -ht), corner(hl, -hw, -ht), corner(hl, -hw, ht), corner(-hl, -hw, ht), -s1)
-            val _ = base0
         }
 
         seg(jPos[0] + Vec3(0f, -0.09f, 0f), jPos[0] + Vec3(0f, 0.11f, 0f), 0.36f, 0.24f, 0)          // pelvis
