@@ -52,6 +52,21 @@ object Templates {
                 particles = ParticleDef(90, "#ffd75e", 0.09f, 1.6f, -3f, 2.2f, true)),
             GameObject(name = "Title UI", ui = UiDef("label", "EAST 3D Sandbox - WASD / joystick to move", 16, "#ffffff", "#55000000"))
         ))
+        // Sculptable hills + a ball that rolls on them, and a jointed crate chain.
+        val hills = TerrainDef(width = 16, height = 16, cellSize = 1f)
+        hills.randomHills(42, 2.2f)
+        s.objects.add(GameObject(name = "Hills", transform = TransformDef(Vec3(-7.5f, 0f, -6f), Vec3(), Vec3(1f, 1f, 1f)), terrain = hills))
+        s.objects.add(GameObject(name = "Hill Ball", transform = TransformDef(Vec3(-7.5f, 3.6f, -6f), Vec3(), Vec3(1f, 1f, 1f)),
+            mesh = MeshDef(MeshShape.SPHERE, MaterialDef("#e06a3f", metallic = 0.3f, roughness = 0.45f)),
+            physics = phys { collider = ColliderType.SPHERE; size = Vec3(0.45f, 0.45f, 0.45f); restitution = 0.3f; friction = 0.9f }))
+        val chainA = GameObject(name = "Chain A", transform = TransformDef(Vec3(4.6f, 3.2f, 2.2f), Vec3(), Vec3(1f, 1f, 1f)),
+            mesh = MeshDef(MeshShape.BOX, MaterialDef("#3f8fe0", roughness = 0.5f)),
+            physics = phys { size = Vec3(0.35f, 0.35f, 0.35f) })
+        val chainB = GameObject(name = "Chain B", transform = TransformDef(Vec3(4.6f, 1.4f, 2.2f), Vec3(), Vec3(1f, 1f, 1f)),
+            mesh = MeshDef(MeshShape.BOX, MaterialDef("#d95f4b", roughness = 0.5f)),
+            physics = phys { size = Vec3(0.35f, 0.35f, 0.35f) })
+        s.objects.addAll(listOf(chainA, chainB))
+        s.joints.add(JointDef(aId = chainA.id, bId = chainB.id, restLength = -1f, stiffness = 0.9f))
         return s
     }
 

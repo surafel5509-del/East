@@ -43,7 +43,8 @@ class PhysicsWorld(val scene: Scene, var gravity: Float = -18f) {
             o.transform.position += p.velocity * dt
         }
         grounded.clear()
-        if (is2D) step2D(bodies, dt) else step3D(bodies)
+        if (is2D) step2D(bodies, dt) else step3D(bodies, dt)
+        enforceJoints()
         // Kinematic/dynamic transforms already written back (objects are the state).
     }
 
@@ -208,7 +209,7 @@ class PhysicsWorld(val scene: Scene, var gravity: Float = -18f) {
         return (pos - half) to (pos + half)
     }
 
-    private fun step3D(bodies: List<GameObject>) {
+    private fun step3D(bodies: List<GameObject>, dt: Float) {
         for (i in bodies.indices) for (j in i + 1 until bodies.size) {
             val a = bodies[i]; val b = bodies[j]
             val pa = a.physics!!; val pb = b.physics!!
@@ -253,6 +254,66 @@ class PhysicsWorld(val scene: Scene, var gravity: Float = -18f) {
             if (axis == 1 && sign > 0f && pa.bodyType != BodyType.DYNAMIC) grounded.add(b.id)
         }
         pruneContacts(bodies)
+        terrainGround(bodies, dt)
+    }
+
+
+    /** Heightfield collision: dynamic bodies rest/bounce on sculpted terrain surfaces. */
+    private fun terrainGround(bodies: List<GameObject>, dt: Float) {
+        for (tObj in scene.objects) {
+            val tm = tObj.terrain ?: continue
+            if (!tObj.active) continue
+            val w = scene.worldOf(tObj)
+            val halfW = tm.width * tm.cellSize / 2f
+            val halfH = tm.height * tm.cellSize / 2f
+            for (o in bodies) {
+                val p = o.physics ?: continue
+                if (p.bodyType != BodyType.DYNAMIC || p.isTrigger) continue
+                val lx = o.transform.position.x - w.position.x
+                val lz = o.transform.position.z - w.position.z
+                if (kotlin.math.abs(lx) > halfW || kotlin.math.abs(lz) > halfH) continue
+                val (mn, mx) = boundsOf(o)
+                val halfY = (mx.y - mn.y) / 2f
+                val gy = w.position.y + tm.heightAtLocal(lx, lz)
+                val groundY = gy + halfY
+                if (o.transform.position.y < groundY) {
+                    o.transform.position.y = groundY
+                    if (p.velocity.y < 0f) {
+                        p.velocity.y = -p.velocity.y * p.restitution
+                        if (kotlin.math.abs(p.velocity.y) < 0.5f) p.velocity.y = 0f
+                    }
+                    val damp = (1f - (p.friction * 6f * dt)).coerceIn(0.05f, 1f)
+                    if (p.velocity.y == 0f) { p.velocity.x *= damp; p.velocity.z *= damp }
+                    grounded.add(o.id)
+                    fireOnce(pairKey(o.id, tObj.id), CollisionEvent(o.id, tObj.id, tObj.name, false))
+                }
+            }
+        }
+    }
+
+    /** Distance joints: positional projection + radial velocity removal, split by inverse mass. */
+    fun enforceJoints() {
+        for (j in scene.joints) {
+            val a = scene.find(j.aId) ?: continue
+            val b = scene.find(j.bId) ?: continue
+            if (!a.active || !b.active || a.physics == null || b.physics == null) continue
+            val ima = invMass(a); val imb = invMass(b); val sum = ima + imb
+            if (sum <= 0f) continue
+            val delta = b.transform.position - a.transform.position
+            val dist = delta.length()
+            if (dist < 1e-6f) continue
+            if (j.restLength < 0f) { j.restLength = dist; continue }
+            val dir = delta * (1f / dist)
+            val err = (dist - j.restLength)
+            val corr = dir * (err * j.stiffness)
+            a.transform.position += corr * (ima / sum)
+            b.transform.position -= corr * (imb / sum)
+            val pa = a.physics!!; val pb = b.physics!!
+            val rel = (pb.velocity - pa.velocity).dot(dir)
+            val imp = rel * j.stiffness
+            pa.velocity += dir * (imp * ima / sum)
+            pb.velocity -= dir * (imp * imb / sum)
+        }
     }
 
     /* ---------------- Queries ---------------- */

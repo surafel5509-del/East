@@ -60,6 +60,9 @@ class GlRenderer(
     private val meshRadius = HashMap<String, Float>()
     private val texCache = HashMap<String, Int>()
     private val parseFailed = HashSet<String>()
+    private val customProgs = HashMap<Int, Int>()
+    private val customFailed = HashSet<Int>()
+    private val terrainKeyByObj = HashMap<String, String>()
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         val now = System.currentTimeMillis()
@@ -194,27 +197,45 @@ class GlRenderer(
         meshRadius[key] = data.boundsRadius()
     }
 
-    private fun meshFor(obj: GameObject, project: Project): Pair<String, MeshData?> {
+    private fun assetBytes(a: AssetDef): ByteArray? {
+        a.dataUrl?.let { url ->
+            return try { Base64.getDecoder().decode(url.substringAfter(",")) } catch (e: Exception) { null }
+        }
+        return a.text?.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun externalResolver(project: Project): (String) -> ByteArray? = { name ->
+        project.assets.firstOrNull { it.name == name || it.name.endsWith("/" + name) }?.let { assetBytes(it) }
+    }
+
+    private fun meshFor(obj: GameObject, project: Project, lod: Boolean = false): Pair<String, MeshData?> {
         val mesh = obj.mesh ?: return "" to null
-        val shapeKey = when (mesh.shape) {
+        val baseKey = when (mesh.shape) {
             MeshShape.BOX -> "box"; MeshShape.SPHERE -> "sphere"; MeshShape.PLANE -> "plane"
             MeshShape.CYLINDER -> "cylinder"; MeshShape.CONE -> "cone"; MeshShape.CAPSULE -> "capsule"
             MeshShape.CUSTOM -> "custom:" + (mesh.meshAssetId ?: "none")
         }
+        val shapeKey = if (lod && mesh.shape != MeshShape.CUSTOM) baseKey + ":lod" else baseKey
         if (meshCache.containsKey(shapeKey)) return shapeKey to null
         val data: MeshData = when (mesh.shape) {
             MeshShape.BOX -> MeshFactory.box()
-            MeshShape.SPHERE -> MeshFactory.sphere()
+            MeshShape.SPHERE -> if (lod) MeshFactory.sphere(12, 8) else MeshFactory.sphere()
             MeshShape.PLANE -> MeshFactory.planeXZ()
-            MeshShape.CYLINDER -> MeshFactory.cylinder()
-            MeshShape.CONE -> MeshFactory.cone()
+            MeshShape.CYLINDER -> if (lod) MeshFactory.cylinder(10) else MeshFactory.cylinder()
+            MeshShape.CONE -> if (lod) MeshFactory.cone(10) else MeshFactory.cone()
             MeshShape.CAPSULE -> MeshFactory.capsule()
             MeshShape.CUSTOM -> {
                 val asset = project.assets.firstOrNull { it.id == mesh.meshAssetId }
                 if (asset == null) { if (parseFailed.add(shapeKey)) onError("Custom mesh asset not found for ${obj.name}"); return shapeKey to null }
                 try {
-                    val text = asset.text ?: throw IllegalArgumentException("asset has no text")
-                    if (asset.name.endsWith(".obj", true)) MeshFactory.parseObj(text) else MeshFactory.parseGltf(text)
+                    when {
+                        asset.name.endsWith(".obj", true) -> MeshFactory.parseObj(asset.text ?: throw IllegalArgumentException("asset has no text"))
+                        asset.name.endsWith(".glb", true) -> {
+                            val bytes = assetBytes(asset) ?: throw IllegalArgumentException("GLB asset has no binary data")
+                            MeshFactory.parseGlb(bytes, externalResolver(project))
+                        }
+                        else -> MeshFactory.parseGltf(asset.text ?: throw IllegalArgumentException("asset has no text"), externalResolver(project))
+                    }
                 } catch (e: Exception) {
                     if (parseFailed.add(shapeKey)) onError("Mesh import failed (${asset.name}): ${e.message}")
                     return shapeKey to null
@@ -223,6 +244,43 @@ class GlRenderer(
         }
         uploadMesh(shapeKey, data)
         return shapeKey to data
+    }
+
+    private fun terrainMeshFor(obj: GameObject): String? {
+        val tm = obj.terrain ?: return null
+        tm.ensureHeights()
+        val key = "terrain:" + obj.id + ":" + tm.version
+        terrainKeyByObj[obj.id]?.let { oldKey ->
+            if (oldKey != key) {
+                meshCache.remove(oldKey)?.let { ids ->
+                    GLES30.glDeleteVertexArrays(1, ids, 0)
+                    GLES30.glDeleteBuffers(3, intArrayOf(ids[1], ids[2], ids[3],), 0)
+                    if (ids[4] != 0) GLES30.glDeleteBuffers(1, intArrayOf(ids[4]), 0)
+                }
+                meshRadius.remove(oldKey)
+            }
+        }
+        terrainKeyByObj[obj.id] = key
+        if (!meshCache.containsKey(key)) {
+            uploadMesh(key, MeshFactory.terrainMesh(tm.width, tm.height, tm.cellSize, tm.heights))
+        }
+        return key
+    }
+
+    private fun customProgram(source: String): Int {
+        if (source.isBlank()) return 0
+        val hash = source.hashCode()
+        customProgs[hash]?.let { return it }
+        if (customFailed.contains(hash)) return 0
+        val frag = FRAG_CUSTOM.replace("__EAST_USER_CODE__", source)
+        val prog = compileProgram(VERT_MAIN, frag)
+        if (prog == 0) {
+            customFailed.add(hash)
+            onError("Custom shader failed to compile — falling back to PBR. " + lastError)
+            return 0
+        }
+        customProgs[hash] = prog
+        return prog
     }
 
     private fun textureFor(assetId: String?, project: Project): Int {
@@ -313,6 +371,7 @@ class GlRenderer(
         var sunDir = Vec3(0.4f, -0.8f, 0.3f).normalized() // direction light travels
         var sunColor = Vec3(1f, 0.95f, 0.85f); var sunIntensity = 2.4f; var sunShadow = true; var sunFound = false
         val pointPos = mutableListOf<Vec3>(); val pointCol = mutableListOf<Vec3>(); val pointRange = mutableListOf<Float>()
+        val spotDirs = mutableListOf<Vec3>(); val spotCoses = mutableListOf<Float>()
         for (o in scene.objects) {
             val l = o.light ?: continue
             if (!o.active) continue
@@ -326,10 +385,16 @@ class GlRenderer(
                 if (sunDir.length() < 0.1f) sunDir = Vec3(0.4f, -0.8f, 0.3f)
                 // Ensure downward-ish.
                 if (sunDir.y > -0.15f) sunDir = Vec3(sunDir.x, -0.7f, sunDir.z).normalized()
-            } else if (l.type == LightType.POINT && pointPos.size < 4) {
+            } else if ((l.type == LightType.POINT || l.type == LightType.SPOT) && pointPos.size < 4) {
                 val c = parseColor(l.color)
                 val k = (l.intensity * 0.35f).coerceIn(0f, 20f)
                 pointPos.add(w.position); pointCol.add(Vec3(c[0] * k, c[1] * k, c[2] * k)); pointRange.add(l.range)
+                if (l.type == LightType.SPOT) {
+                    val yaw = w.rotation.y * PI.toFloat() / 180f; val pitch = w.rotation.x * PI.toFloat() / 180f
+                    val dirv = Vec3(-sin(yaw) * cos(pitch), -sin(pitch), -cos(yaw) * cos(pitch))
+                    spotDirs.add(if (dirv.length() > 0.01f) dirv.normalized() else Vec3(0f, -1f, 0f))
+                    spotCoses.add(cos((l.angle * 0.5f) * PI.toFloat() / 180f))
+                } else { spotDirs.add(Vec3(0f, -1f, 0f)); spotCoses.add(-2f) }
             }
         }
 
@@ -372,16 +437,25 @@ class GlRenderer(
         val skyTop = parseColor(settings.skyTop)
         for (o in scene.objects) {
             if (!o.active) continue
-            val meshDef = o.mesh ?: continue
+            if (o.mesh == null && o.terrain == null) continue
             val w = scene.worldOf(o)
-            val (key, _) = meshFor(o, project)
+            val camDist = (w.position - camEye).length()
+            val lod = o.mesh?.let { it.lodEnabled && camDist > it.lodDistance } ?: false
+            val key: String = if (o.terrain != null && o.mesh == null) {
+                val horizon = camDist > 60f
+                terrainMeshFor(o) ?: continue
+            } else meshFor(o, project, lod).first
             val ids = meshCache[key] ?: continue
             val radius = (meshRadius[key] ?: 1f) * maxOf(w.scale.x, maxOf(w.scale.y, w.scale.z))
             if (sphereOutside(planes, w.position, radius)) { culled++; continue }
             val model = Mat4.fromTRS(w.position, w.rotation, w.scale)
-            val mat = meshDef.material
+            val mat = o.mesh?.material ?: o.terrain!!.material
             val texId = textureFor(mat.textureAssetId, project)
-            val useProg = if (mat.shader == ShaderKind.UNLIT) progUnlit else progMain
+            val useProg = when (mat.shader) {
+                ShaderKind.UNLIT -> progUnlit
+                ShaderKind.CUSTOM -> { val cp = customProgram(mat.customFragment); if (cp != 0) cp else progMain }
+                else -> progMain
+            }
             if (useProg == 0) continue
             GLES30.glUseProgram(useProg)
             val mvp = Mat4.multiply(vp, model)
@@ -411,8 +485,10 @@ class GlRenderer(
             for (i in 0..3) {
                 if (i < pointPos.size) {
                     set3(useProg, "uPointPos[$i]", pointPos[i]); set3(useProg, "uPointColor[$i]", pointCol[i]); set1(useProg, "uPointRange[$i]", pointRange[i])
-                }
+                    if (i < spotDirs.size) { set3(useProg, "uSpotDir[$i]", spotDirs[i]); set1(useProg, "uSpotCos[$i]", spotCoses[i]) }
+                } else { set1(useProg, "uSpotCos[$i]", -2f) }
             }
+            set1(useProg, "uEnvIntensity", mat.envIntensity)
             // textures
             if (texId != 0) { GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId); set1i(useProg, "uTexture", 0) }
             set1(useProg, "uShadowsOn", if (shadowTex != 0 && shadowSizeReq > 0) 1f else 0f)
@@ -608,6 +684,7 @@ uniform vec3 uAlbedo; uniform vec3 uEmission; uniform float uMetallic; uniform f
 uniform vec3 uCamPos; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uSunIntensity;
 uniform float uAmbient; uniform float uFogDensity; uniform vec3 uFogColor; uniform vec3 uSkyColor;
 uniform vec3 uPointPos[4]; uniform vec3 uPointColor[4]; uniform float uPointRange[4]; uniform int uPointCount;
+uniform vec3 uSpotDir[4]; uniform float uSpotCos[4]; uniform float uEnvIntensity;
 uniform sampler2D uTexture; uniform float uUseTexture;
 uniform sampler2D uShadowMap; uniform float uShadowsOn;
 out vec4 fragColor;
@@ -658,9 +735,46 @@ void main(){
     vec3 toP = uPointPos[i] - vWorld;
     float dist = length(toP);
     float att = pow(clamp(1.0 - dist/uPointRange[i], 0.0, 1.0), 2.0);
+    if(uSpotCos[i] > -1.5){
+      float ca = dot(normalize(vWorld - uPointPos[i]), uSpotDir[i]);
+      att *= smoothstep(uSpotCos[i], uSpotCos[i] + 0.08, ca);
+    }
     col += brdf(normalize(toP), N, V, albedo, uMetallic, uRoughness, uPointColor[i] * att * 6.0);
   }
+  vec3 refl = reflect(-V, N);
+  vec3 skyRef = mix(uFogColor, uSkyColor, clamp(refl.y*0.5+0.5, 0.0, 1.0));
+  float fres = pow(1.0 - max(dot(N,V),0.0), 5.0);
+  col += skyRef * uEnvIntensity * mix(vec3(0.08), albedo, uMetallic) * (0.25 + 0.75*fres) * (1.0 - uRoughness*0.55) * 2.0;
   col += uEmission * albedo + uEmission;
+  float distC = length(uCamPos - vWorld);
+  float fogF = 1.0 - exp(-uFogDensity*uFogDensity*distC*distC*30.0);
+  col = mix(col, uFogColor, clamp(fogF,0.0,1.0));
+  col = aces(col * 1.15);
+  col = pow(col, vec3(0.4545));
+  fragColor = vec4(col, 1.0);
+}
+"""
+        const val FRAG_CUSTOM = """#version 300 es
+precision highp float;
+in vec3 vWorld; in vec3 vNormal; in vec2 vUv; in vec4 vLightPos;
+uniform vec3 uAlbedo; uniform vec3 uEmission; uniform float uMetallic; uniform float uRoughness;
+uniform vec3 uCamPos; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uSunIntensity;
+uniform float uAmbient; uniform float uFogDensity; uniform vec3 uFogColor; uniform vec3 uSkyColor;
+uniform vec3 uPointPos[4]; uniform vec3 uPointColor[4]; uniform float uPointRange[4]; uniform int uPointCount;
+uniform vec3 uSpotDir[4]; uniform float uSpotCos[4]; uniform float uEnvIntensity;
+uniform sampler2D uTexture; uniform float uUseTexture; uniform float uTime;
+out vec4 fragColor;
+vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
+void main(){
+  vec3 albedo = uAlbedo;
+  if(uUseTexture > 0.5){ albedo *= texture(uTexture, vUv).rgb; }
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(uCamPos - vWorld);
+  vec2 uv = vUv;
+  vec3 worldPos = vWorld;
+  vec3 col = albedo * (0.25 + uAmbient * 0.45);
+  // ---- Your GLSL: set `col` (linear HDR). Vars: albedo, N, V, uv, worldPos, uTime, uSunDir, uSunColor ----
+  __EAST_USER_CODE__
   float distC = length(uCamPos - vWorld);
   float fogF = 1.0 - exp(-uFogDensity*uFogDensity*distC*distC*30.0);
   col = mix(col, uFogColor, clamp(fogF,0.0,1.0));

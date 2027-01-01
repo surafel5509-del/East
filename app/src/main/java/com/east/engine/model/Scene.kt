@@ -12,7 +12,7 @@ enum class MeshShape { BOX, SPHERE, PLANE, CYLINDER, CONE, CAPSULE, CUSTOM }
 enum class LightType { DIRECTIONAL, POINT, SPOT }
 enum class BodyType { DYNAMIC, STATIC, KINEMATIC }
 enum class ColliderType { BOX, SPHERE, CAPSULE, CIRCLE }
-enum class ShaderKind { PBR, UNLIT, WIREFRAME }
+enum class ShaderKind { PBR, UNLIT, WIREFRAME, CUSTOM }
 
 data class TransformDef(
     var position: Vec3 = Vec3(),
@@ -27,7 +27,9 @@ data class MaterialDef(
     var emission: String = "#000000",
     var emissionIntensity: Float = 0f,
     var textureAssetId: String? = null,
-    var shader: ShaderKind = ShaderKind.PBR
+    var shader: ShaderKind = ShaderKind.PBR,
+    var envIntensity: Float = 0.6f,
+    var customFragment: String = ""
 )
 
 data class SpriteDef(
@@ -35,13 +37,97 @@ data class SpriteDef(
     var pattern: String = "rect", // rect|circle|hero|enemy|coin|tile
     var textureAssetId: String? = null,
     var frameCount: Int = 4,
-    var flipX: Boolean = false
+    var flipX: Boolean = false,
+    var frameSpeed: Float = 6f
 )
 
 data class MeshDef(
     var shape: MeshShape = MeshShape.BOX,
     var material: MaterialDef = MaterialDef(),
-    var meshAssetId: String? = null
+    var meshAssetId: String? = null,
+    var lodEnabled: Boolean = false,
+    var lodDistance: Float = 25f
+)
+
+/** Sculptable heightfield terrain (centred at object origin, XZ plane). */
+class TerrainDef(
+    var width: Int = 24,
+    var height: Int = 24,
+    var cellSize: Float = 1f,
+    val heights: MutableList<Float> = mutableListOf(),
+    var material: MaterialDef = MaterialDef("#5d8a4e", roughness = 0.95f),
+    var version: Int = 0
+) {
+    fun ensureHeights() { val need = width * height; while (heights.size < need) heights.add(0f); if (heights.size > need) heights.subList(need, heights.size).clear() }
+    fun heightAt(ix: Int, iz: Int): Float { ensureHeights(); if (ix !in 0 until width || iz !in 0 until height) return 0f; return heights[iz * width + ix] }
+    fun setHeight(ix: Int, iz: Int, v: Float) { ensureHeights(); if (ix in 0 until width && iz in 0 until height) heights[iz * width + ix] = v }
+    /** Bilinear height at LOCAL coords (x right, z toward viewer), centred grid spans ±(w*cell/2). */
+    fun heightAtLocal(x: Float, z: Float): Float {
+        ensureHeights()
+        val gx = (x / cellSize + width / 2f).coerceIn(0f, (width - 1).toFloat())
+        val gz = (z / cellSize + height / 2f).coerceIn(0f, (height - 1).toFloat())
+        val x0 = gx.toInt(); val z0 = gz.toInt()
+        val x1 = minOf(x0 + 1, width - 1); val z1 = minOf(z0 + 1, height - 1)
+        val fx = gx - x0; val fz = gz - z0
+        val h00 = heightAt(x0, z0); val h10 = heightAt(x1, z0); val h01 = heightAt(x0, z1); val h11 = heightAt(x1, z1)
+        return (h00 * (1 - fx) + h10 * fx) * (1 - fz) + (h01 * (1 - fx) + h11 * fx) * fz
+    }
+    /** Raise/lower around a cell with smooth falloff. Returns cells changed. */
+    fun sculpt(cx: Int, cz: Int, radius: Int, delta: Float): Int {
+        ensureHeights(); var changed = 0
+        for (iz in (cz - radius)..(cz + radius)) for (ix in (cx - radius)..(cx + radius)) {
+            if (ix !in 0 until width || iz !in 0 until height) continue
+            val d = kotlin.math.sqrt(((ix - cx) * (ix - cx) + (iz - cz) * (iz - cz)).toFloat())
+            if (d > radius + 0.001f) continue
+            val fall = (1f - d / (radius + 1f)).coerceIn(0f, 1f)
+            val idx = iz * width + ix
+            heights[idx] = (heights[idx] + delta * fall).coerceIn(-2f, 8f)
+            changed++
+        }
+        if (changed > 0) version++
+        return changed
+    }
+    fun flatten() { ensureHeights(); for (i in heights.indices) heights[i] = 0f; version++ }
+    fun randomHills(seed: Int = 42, maxH: Float = 2.5f) {
+        ensureHeights(); val rnd = kotlin.random.Random(seed)
+        for (iz in 0 until height) for (ix in 0 until width) {
+            val dx = ix - width / 2f; val dz = iz - height / 2f
+            val dist = kotlin.math.sqrt(dx * dx + dz * dz)
+            val edge = (1f - (dist / (maxOf(width, height) / 2f)).coerceIn(0f, 1f))
+            heights[iz * width + ix] = (rnd.nextFloat() * maxH * edge)
+        }
+        version++
+    }
+}
+
+/** Built-in character controller: axis movement + grounded jump, applied by Runtime. */
+data class CharacterDef(
+    var speed: Float = 4f,
+    var jumpPower: Float = 9f,
+    var enabled: Boolean = true
+)
+
+/** Distance joint between two objects (positional constraint by PhysicsWorld). */
+data class JointDef(
+    var id: String = newId("joint"),
+    var aId: String = "",
+    var bId: String = "",
+    var restLength: Float = -1f, // <0 = measure at creation
+    var stiffness: Float = 0.8f
+)
+
+/* ---------------- Visual scripting ---------------- */
+class VNode(
+    var id: String = newId("node"),
+    var type: String = "PRINT",
+    var x: Float = 20f,
+    var y: Float = 20f,
+    val params: MutableMap<String, String> = mutableMapOf()
+)
+data class VLink(var fromNode: String = "", var fromPort: String = "out", var toNode: String = "", var toPort: String = "in")
+class VisualScriptDef(
+    val nodes: MutableList<VNode> = mutableListOf(),
+    val links: MutableList<VLink> = mutableListOf()
 )
 
 data class LightDef(
@@ -130,7 +216,10 @@ class GameObject(
     var nav: NavDef? = null,
     var ui: UiDef? = null,
     var particles: ParticleDef? = null,
-    var tilemap: TilemapDef? = null
+    var tilemap: TilemapDef? = null,
+    var terrain: TerrainDef? = null,
+    var character: CharacterDef? = null,
+    var visualScript: VisualScriptDef? = null
 ) {
     fun deepCopy(): GameObject {
         val c = GameObject(id, name, parentId, active,
@@ -143,9 +232,17 @@ class GameObject(
         nav?.let { c.nav = it.copy(waypoints = it.waypoints.map { w -> w.copyMutable() }.toMutableList()) }
         c.ui = ui?.copy(); c.particles = particles?.copy()
         c.tilemap = tilemap?.let { TilemapDef(it.width, it.height, it.tileSize, it.tiles.toMutableList(), it.palette.toMutableList()) }
+        terrain?.let { val t = TerrainDef(it.width, it.height, it.cellSize, it.heights.toMutableList(), it.material.copy(), it.version); c.terrain = t }
+        c.character = character?.copy()
+        visualScript?.let { vs ->
+            val nv = VisualScriptDef()
+            vs.nodes.forEach { n -> nv.nodes.add(VNode(n.id, n.type, n.x, n.y, n.params.toMutableMap())) }
+            vs.links.forEach { l -> nv.links.add(VLink(l.fromNode, l.fromPort, l.toNode, l.toPort)) }
+            c.visualScript = nv
+        }
         return c
     }
-    fun hasVisibleGeometry(): Boolean = mesh != null || sprite != null || tilemap != null || particles != null
+    fun hasVisibleGeometry(): Boolean = mesh != null || sprite != null || tilemap != null || particles != null || terrain != null
 }
 
 data class SceneSettings(
@@ -158,7 +255,7 @@ data class SceneSettings(
     var showColliders: Boolean = false
 )
 
-class Scene(var name: String = "Scene1", val objects: MutableList<GameObject> = mutableListOf(), var settings: SceneSettings = SceneSettings()) {
+class Scene(var name: String = "Scene1", val objects: MutableList<GameObject> = mutableListOf(), var settings: SceneSettings = SceneSettings(), val joints: MutableList<JointDef> = mutableListOf()) {
     fun find(id: String): GameObject? = objects.firstOrNull { it.id == id }
     fun findByName(name: String): GameObject? = objects.firstOrNull { it.name == name }
     fun childrenOf(id: String): List<GameObject> = objects.filter { it.parentId == id }
@@ -288,13 +385,16 @@ fun vecFromMap(m: Map<String, Any?>): Vec3 = Vec3(m["x"].asFloat(), m["y"].asFlo
 fun materialToMap(m: MaterialDef): Map<String, Any?> = linkedMapOf(
     "color" to m.color, "metallic" to m.metallic.toDouble(), "roughness" to m.roughness.toDouble(),
     "emission" to m.emission, "emissionIntensity" to m.emissionIntensity.toDouble(),
-    "textureAssetId" to m.textureAssetId, "shader" to m.shader.name
+    "textureAssetId" to m.textureAssetId, "shader" to m.shader.name,
+    "envIntensity" to m.envIntensity.toDouble(), "customFragment" to m.customFragment
 )
 fun materialFromMap(m: Map<String, Any?>) = MaterialDef(
     color = m["color"].asString("#8fb8dd"), metallic = m["metallic"].asFloat(0.1f), roughness = m["roughness"].asFloat(0.65f),
     emission = m["emission"].asString("#000000"), emissionIntensity = m["emissionIntensity"].asFloat(),
     textureAssetId = m["textureAssetId"] as? String,
-    shader = runCatching { ShaderKind.valueOf(m["shader"].asString("PBR")) }.getOrDefault(ShaderKind.PBR)
+    shader = runCatching { ShaderKind.valueOf(m["shader"].asString("PBR")) }.getOrDefault(ShaderKind.PBR),
+    envIntensity = m["envIntensity"].asFloat(0.6f),
+    customFragment = m["customFragment"].asString()
 )
 
 fun objectToMap(o: GameObject): Map<String, Any?> {
@@ -302,7 +402,7 @@ fun objectToMap(o: GameObject): Map<String, Any?> {
         "id" to o.id, "name" to o.name, "parentId" to o.parentId, "active" to o.active,
         "transform" to linkedMapOf("position" to vecToMap(o.transform.position), "rotation" to vecToMap(o.transform.rotation), "scale" to vecToMap(o.transform.scale))
     )
-    o.sprite?.let { m["sprite"] = linkedMapOf("color" to it.color, "pattern" to it.pattern, "textureAssetId" to it.textureAssetId, "frameCount" to it.frameCount, "flipX" to it.flipX) }
+    o.sprite?.let { m["sprite"] = linkedMapOf("color" to it.color, "pattern" to it.pattern, "textureAssetId" to it.textureAssetId, "frameCount" to it.frameCount, "flipX" to it.flipX, "frameSpeed" to it.frameSpeed.toDouble()) }
     o.mesh?.let { m["mesh"] = linkedMapOf("shape" to it.shape.name, "material" to materialToMap(it.material), "meshAssetId" to it.meshAssetId) }
     o.light?.let { m["light"] = linkedMapOf("type" to it.type.name, "color" to it.color, "intensity" to it.intensity.toDouble(), "range" to it.range.toDouble(), "angle" to it.angle.toDouble(), "castShadow" to it.castShadow) }
     o.camera?.let { m["camera"] = linkedMapOf("fov" to it.fov.toDouble(), "near" to it.near.toDouble(), "far" to it.far.toDouble(), "orthographic" to it.orthographic, "isMain" to it.isMain) }
@@ -314,6 +414,12 @@ fun objectToMap(o: GameObject): Map<String, Any?> {
     o.ui?.let { m["ui"] = linkedMapOf("kind" to it.kind, "text" to it.text, "fontSize" to it.fontSize, "color" to it.color, "bg" to it.bg) }
     o.particles?.let { m["particles"] = linkedMapOf("count" to it.count, "color" to it.color, "size" to it.size.toDouble(), "lifetime" to it.lifetime.toDouble(), "gravity" to it.gravity.toDouble(), "spread" to it.spread.toDouble(), "emitting" to it.emitting) }
     o.tilemap?.let { m["tilemap"] = linkedMapOf("width" to it.width, "height" to it.height, "tileSize" to it.tileSize.toDouble(), "tiles" to it.tiles.map { t -> t.toDouble() }, "palette" to it.palette) }
+    o.terrain?.let { m["terrain"] = linkedMapOf("width" to it.width, "height" to it.height, "cellSize" to it.cellSize.toDouble(), "heights" to it.heights.map { h -> h.toDouble() }, "material" to materialToMap(it.material), "version" to it.version) }
+    o.character?.let { m["character"] = linkedMapOf("speed" to it.speed.toDouble(), "jumpPower" to it.jumpPower.toDouble(), "enabled" to it.enabled) }
+    o.visualScript?.let { vs -> m["visualScript"] = linkedMapOf(
+        "nodes" to vs.nodes.map { n -> linkedMapOf<String, Any?>("id" to n.id, "type" to n.type, "x" to n.x.toDouble(), "y" to n.y.toDouble(), "params" to n.params) },
+        "links" to vs.links.map { l -> linkedMapOf<String, Any?>("fromNode" to l.fromNode, "fromPort" to l.fromPort, "toNode" to l.toNode, "toPort" to l.toPort) }
+    ) }
     return m
 }
 
@@ -328,8 +434,8 @@ fun objectFromMap(m: Map<String, Any?>): GameObject {
             vecFromMap(t["scale"].asMap()).let { if (it.x == 0f && it.y == 0f && it.z == 0f) Vec3(1f, 1f, 1f) else it }
         )
     }
-    m["sprite"].asMap().let { if (it.isNotEmpty()) o.sprite = SpriteDef(it["color"].asString(), it["pattern"].asString("rect"), it["textureAssetId"] as? String, it["frameCount"].asInt(4), it["flipX"].asBool()) }
-    m["mesh"].asMap().let { if (it.isNotEmpty()) o.mesh = MeshDef(runCatching { MeshShape.valueOf(it["shape"].asString("BOX")) }.getOrDefault(MeshShape.BOX), materialFromMap(it["material"].asMap()), it["meshAssetId"] as? String) }
+    m["sprite"].asMap().let { if (it.isNotEmpty()) o.sprite = SpriteDef(it["color"].asString(), it["pattern"].asString("rect"), it["textureAssetId"] as? String, it["frameCount"].asInt(4), it["flipX"].asBool(), it["frameSpeed"].asFloat(6f)) }
+    m["mesh"].asMap().let { if (it.isNotEmpty()) o.mesh = MeshDef(runCatching { MeshShape.valueOf(it["shape"].asString("BOX")) }.getOrDefault(MeshShape.BOX), materialFromMap(it["material"].asMap()), it["meshAssetId"] as? String, it["lodEnabled"].asBool(), it["lodDistance"].asFloat(25f)) }
     m["light"].asMap().let { if (it.isNotEmpty()) o.light = LightDef(runCatching { LightType.valueOf(it["type"].asString("DIRECTIONAL")) }.getOrDefault(LightType.DIRECTIONAL), it["color"].asString(), it["intensity"].asFloat(2f), it["range"].asFloat(12f), it["angle"].asFloat(45f), it["castShadow"].asBool(true)) }
     m["camera"].asMap().let { if (it.isNotEmpty()) o.camera = CameraDef(it["fov"].asFloat(60f), it["near"].asFloat(0.1f), it["far"].asFloat(200f), it["orthographic"].asBool(), it["isMain"].asBool(true)) }
     m["physics"].asMap().let { if (it.isNotEmpty()) o.physics = PhysicsDef(
@@ -349,6 +455,19 @@ fun objectFromMap(m: Map<String, Any?>): GameObject {
     m["particles"].asMap().let { if (it.isNotEmpty()) o.particles = ParticleDef(it["count"].asInt(60), it["color"].asString(), it["size"].asFloat(0.1f), it["lifetime"].asFloat(1.4f), it["gravity"].asFloat(-3f), it["spread"].asFloat(2f), it["emitting"].asBool(true)) }
     m["tilemap"].asMap().let { if (it.isNotEmpty()) o.tilemap = TilemapDef(it["width"].asInt(32), it["height"].asInt(16), it["tileSize"].asFloat(1f),
         it["tiles"].asList().map { t -> t.asInt() }.toMutableList(), it["palette"].asList().map { c -> c.asString() }.toMutableList().also { if (it.isEmpty()) it.add("#00000000") }) }
+    m["terrain"].asMap().let { if (it.isNotEmpty()) { val t = TerrainDef(it["width"].asInt(24), it["height"].asInt(24), it["cellSize"].asFloat(1f),
+        it["heights"].asList().map { h -> h.asFloat() }.toMutableList(), materialFromMap(it["material"].asMap()), it["version"].asInt(0)); t.ensureHeights(); o.terrain = t } }
+    m["character"].asMap().let { if (it.isNotEmpty()) o.character = CharacterDef(it["speed"].asFloat(4f), it["jumpPower"].asFloat(9f), it["enabled"].asBool(true)) }
+    m["visualScript"].asMap().let { if (it.isNotEmpty()) {
+        val vs = VisualScriptDef()
+        it["nodes"].asList().forEach { n ->
+            val nm = n.asMap(); val node = VNode(nm["id"].asString(newId("node")), nm["type"].asString("PRINT"), nm["x"].asFloat(20f), nm["y"].asFloat(20f))
+            nm["params"].asMap().forEach { (k, v) -> node.params[k] = v.asString() }
+            vs.nodes.add(node)
+        }
+        it["links"].asList().forEach { l -> val lm = l.asMap(); vs.links.add(VLink(lm["fromNode"].asString(), lm["fromPort"].asString("out"), lm["toNode"].asString(), lm["toPort"].asString("in"))) }
+        o.visualScript = vs
+    } }
     return o
 }
 
@@ -372,11 +491,13 @@ fun sceneSettingsFromMap(m: Map<String, Any?>) = SceneSettings(
 )
 
 fun sceneToMap(s: Scene): Map<String, Any?> = linkedMapOf(
-    "name" to s.name, "settings" to sceneSettingsToMap(s.settings), "objects" to s.objects.map { objectToMap(it) }
+    "name" to s.name, "settings" to sceneSettingsToMap(s.settings), "objects" to s.objects.map { objectToMap(it) },
+    "joints" to s.joints.map { linkedMapOf<String, Any?>("id" to it.id, "aId" to it.aId, "bId" to it.bId, "restLength" to it.restLength.toDouble(), "stiffness" to it.stiffness.toDouble()) }
 )
 fun sceneFromMap(m: Map<String, Any?>): Scene {
     val s = Scene(m["name"].asString("Scene"))
     m["settings"].asMap().let { if (it.isNotEmpty()) s.settings = sceneSettingsFromMap(it) }
     m["objects"].asList().forEach { s.objects.add(objectFromMap(it.asMap())) }
+    m["joints"].asList().forEach { val jm = it.asMap(); s.joints.add(JointDef(jm["id"].asString(newId("joint")), jm["aId"].asString(), jm["bId"].asString(), jm["restLength"].asFloat(-1f), jm["stiffness"].asFloat(0.8f))) }
     return s
 }

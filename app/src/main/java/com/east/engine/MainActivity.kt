@@ -59,6 +59,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var assetsScrollView: ScrollView
     private lateinit var profilerScrollView: ScrollView
     private lateinit var buildScrollView: ScrollView
+    private lateinit var nodesScrollView: ScrollView
+    private lateinit var nodeEditor: com.east.engine.editor.NodeGraphEditor
     private lateinit var profilerText: TextView
     private lateinit var buildBox: LinearLayout
     private lateinit var bottomPanel: LinearLayout
@@ -123,7 +125,12 @@ class MainActivity : AppCompatActivity() {
                             AssetDef(name = name, kind = "texture", dataUrl = dataUrl)
                         }
                         "script" -> AssetDef(name = name, kind = "script", text = text)
-                        "mesh" -> AssetDef(name = name, kind = "mesh", text = text)
+                        "mesh" -> {
+                            if (name.endsWith(".glb", true) || name.endsWith(".bin", true)) {
+                                val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: throw IllegalArgumentException("empty file")
+                                AssetDef(name = name, kind = "mesh", dataUrl = "data:application/octet-stream;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP))
+                            } else AssetDef(name = name, kind = "mesh", text = text)
+                        }
                         else -> AssetDef(name = name, kind = pendingAssetKind, text = text)
                     }
                     project.assets.add(asset)
@@ -280,7 +287,7 @@ class MainActivity : AppCompatActivity() {
         bottomPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col("#101c29")) }
         val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(col("#16222f")) }
         tabRow.addView(smallLabel("⌄", 11f))
-        for ((tab, title) in listOf("console" to "Console", "assets" to "Assets", "profiler" to "Profiler", "build" to "Build / Settings")) {
+        for ((tab, title) in listOf("console" to "Console", "assets" to "Assets", "profiler" to "Profiler", "nodes" to "Nodes", "build" to "Build / Settings")) {
             tabRow.addView(mkBtn(title) { showBottomTab(tab) })
         }
         tabRow.addView(mkBtn("Clear console") { logLines.clear(); renderConsole() })
@@ -307,6 +314,25 @@ class MainActivity : AppCompatActivity() {
         buildScrollView.visibility = View.GONE
         bottomPanel.addView(buildScrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // Visual-scripting node graph panel.
+        val nodesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val nodesToolbar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        nodesToolbar.addView(mkBtn("+ Node") { showNodeTypeMenu(it) })
+        nodesToolbar.addView(smallLabel("Drag titles to move · tap output port → input port to link · ⚙ edits params", 9f, "#7f95ab"))
+        nodesBox.addView(nodesToolbar)
+        val nodesHScroll = HorizontalScrollView(this)
+        nodeEditor = com.east.engine.editor.NodeGraphEditor(this).apply {
+            onChanged = { recordChange() }
+            onLog = { msg -> log("info", msg) }
+            layoutParams = LinearLayout.LayoutParams(dp(1100), dp(215))
+        }
+        nodesHScroll.addView(nodeEditor)
+        nodesBox.addView(nodesHScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(215)))
+        nodesScrollView = ScrollView(this)
+        nodesScrollView.addView(nodesBox)
+        nodesScrollView.visibility = View.GONE
+        bottomPanel.addView(nodesScrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
         root.addView(bottomPanel)
 
         // Status bar.
@@ -323,6 +349,11 @@ class MainActivity : AppCompatActivity() {
         assetsScrollView.visibility = if (tab == "assets") View.VISIBLE else View.GONE
         profilerScrollView.visibility = if (tab == "profiler") View.VISIBLE else View.GONE
         buildScrollView.visibility = if (tab == "build") View.VISIBLE else View.GONE
+        nodesScrollView.visibility = if (tab == "nodes") View.VISIBLE else View.GONE
+        bottomPanel.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, if (tab == "nodes") dp(262) else dp(132))
+        if (tab == "nodes" && ::nodeEditor.isInitialized) {
+            nodeEditor.bind(project.active, selectedId?.let { project.active.find(it) })
+        }
         if (tab == "assets") refreshAssets()
         if (tab == "build") buildBuildPanel()
     }
@@ -350,6 +381,8 @@ class MainActivity : AppCompatActivity() {
                 if (p == null) false else hypot((x - p.first).toDouble(), (y - p.second).toDouble()) < dp(80)
             }
         }
+        glView.sculptEnabled = { !runtime.playing && (tool == "sculptUp" || tool == "sculptDown") }
+        glView.onSculpt = { x, y -> sculptAt(x, y) }
         glView.onDragSelectedDelta = { delta ->
             val sel = selectedId?.let { project.active.find(it) }
             if (sel != null) {
@@ -430,6 +463,49 @@ class MainActivity : AppCompatActivity() {
         return rayFromCamera(glRenderer.camEye, glRenderer.orbitTarget, Vec3.UP, glRenderer.currentFov, glRenderer.aspect, ndcX, ndcY)
     }
 
+    private var lastSculptPt: Pair<Float, Float>? = null
+
+    private fun sculptAt(x: Float, y: Float) {
+        val scene = project.active
+        val tObj = selectedId?.let { scene.find(it)?.takeIf { o -> o.terrain != null } }
+            ?: scene.objects.firstOrNull { it.terrain != null } ?: return
+        val tm = tObj.terrain!!
+        val dens = resources.displayMetrics.density
+        lastSculptPt?.let { (lx, ly) ->
+            if (hypot((x - lx).toDouble(), (y - ly).toDouble()) < 7f * dens) return
+        }
+        lastSculptPt = x to y
+        val w = scene.worldOf(tObj)
+        val ray = screenRay(x, y, glView.width.toFloat(), glView.height.toFloat())
+        if (kotlin.math.abs(ray.dir.y) < 1e-4f) return
+        val t = (w.position.y + 1f - ray.origin.y) / ray.dir.y
+        if (t < 0f) return
+        val hit = ray.origin + ray.dir * t
+        val cellX = ((hit.x - w.position.x) / tm.cellSize + tm.width / 2f).toInt()
+        val cellZ = ((hit.z - w.position.z) / tm.cellSize + tm.height / 2f).toInt()
+        val delta = if (tool == "sculptDown") -0.18f else 0.18f
+        if (tm.sculpt(cellX, cellZ, 2, delta) > 0) recordChange()
+    }
+
+    private fun showNodeTypeMenu(anchor: View) {
+        val sel = selectedId?.let { project.active.find(it) }
+        if (sel == null || sel.visualScript == null) {
+            log("error", "Select an object with a Visual Script component first (Inspector → + Component → VisualScript)")
+            return
+        }
+        val popup = PopupMenu(this, anchor)
+        com.east.engine.model.VNodeTypes.ALL.forEach { popup.menu.add(it.title) }
+        popup.setOnMenuItemClickListener { item ->
+            val meta = com.east.engine.model.VNodeTypes.ALL.firstOrNull { it.title == item.title.toString() }
+            if (meta != null) {
+                if (::nodeEditor.isInitialized) nodeEditor.bind(project.active, sel)
+                nodeEditor.addNode(meta.type)
+            }
+            true
+        }
+        popup.show()
+    }
+
     private fun pick3DId(x: Float, y: Float): String? {
         val scene = project.active
         val ray = screenRay(x, y, glView.width.toFloat(), glView.height.toFloat())
@@ -473,6 +549,10 @@ class MainActivity : AppCompatActivity() {
 
     /* ---------------- Selection / panels refresh ---------------- */
     private val panels = object : PanelCallbacks {
+        override fun onOpenNodes() {
+            bottomPanel.visibility = View.VISIBLE
+            showBottomTab("nodes")
+        }
         override fun onChanged(pushUndo: Boolean) { recordChange(force = pushUndo) }
         override fun onSelect(id: String?) { select(id) }
         override fun onDuplicate(id: String) { duplicateObject(id) }
@@ -486,6 +566,9 @@ class MainActivity : AppCompatActivity() {
         selectedId = id
         refreshHierarchyAndInspector()
         updateStatus()
+        if (::nodeEditor.isInitialized && nodesScrollView.visibility == View.VISIBLE) {
+            nodeEditor.bind(project.active, id?.let { project.active.find(it) })
+        }
     }
 
     private fun refreshAll() {
@@ -622,7 +705,8 @@ class MainActivity : AppCompatActivity() {
         val items = listOf(
             "Empty Object", "3D Box", "3D Sphere", "3D Capsule", "3D Cylinder", "3D Cone", "3D Plane (Ground)",
             "Sprite 2D", "Tilemap", "Directional Light", "Point Light", "Camera", "Particles FX",
-            "UI Label", "UI Button", "Audio Source", "Nav Patrol Bot"
+            "UI Label", "UI Button", "Audio Source", "Nav Patrol Bot",
+            "Terrain (sculptable)", "Spot Light", "Character Bot"
         )
         items.forEach { popup.menu.add(it) }
         popup.setOnMenuItemClickListener { item ->
@@ -649,6 +733,12 @@ class MainActivity : AppCompatActivity() {
                     mesh = MeshDef(MeshShape.BOX, defaultMaterial("#d95f4b")),
                     physics = defaultPhysics { bodyType = BodyType.KINEMATIC; useGravity = false },
                     nav = NavDef(mutableListOf(base + Vec3(-3f, 0.6f, 0f), base + Vec3(3f, 0.6f, 0f)), 2f, true))
+                "Terrain (sculptable)" -> { val t = TerrainDef(); t.randomHills(11, 1.8f); GameObject(name = "Terrain", transform = TransformDef(base.copyMutable().apply { y = 0f }), terrain = t) }
+                "Spot Light" -> GameObject(name = "Spot Light", transform = TransformDef(base + Vec3(0f, 5f, 2f), Vec3(55f, 0f, 0f)), light = LightDef(LightType.SPOT, "#ffe9b0", 30f, 14f, 55f, false))
+                "Character Bot" -> GameObject(name = "Bot", transform = TransformDef(base + Vec3(0f, 1f, 0f)),
+                    mesh = MeshDef(MeshShape.CAPSULE, defaultMaterial("#35c48d")),
+                    physics = defaultPhysics { collider = ColliderType.CAPSULE; size = Vec3(0.35f, 0.8f, 0.35f) },
+                    character = CharacterDef(speed = 5f, jumpPower = 9f))
                 else -> GameObject(name = "Object", transform = TransformDef(base))
             }
             if (item.title == "Sprite 2D" || item.title == "Tilemap") showMode(true)
@@ -680,12 +770,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun showToolMenu() {
         val popup = PopupMenu(this, btnTool)
-        for ((t, labelText) in listOf("hand" to "Hand (orbit/pan)", "move" to "Move gizmo", "rotate" to "Rotate gizmo", "scale" to "Scale gizmo", "tile" to "Tile paint (2D)")) {
+        for ((t, labelText) in listOf("hand" to "Hand (orbit/pan)", "move" to "Move gizmo", "rotate" to "Rotate gizmo", "scale" to "Scale gizmo", "tile" to "Tile paint (2D)", "sculptUp" to "Sculpt terrain \u2191", "sculptDown" to "Sculpt terrain \u2193")) {
             popup.menu.add(labelText)
         }
         popup.setOnMenuItemClickListener { item ->
             tool = when (item.title.toString()) {
-                "Hand (orbit/pan)" -> "hand"; "Move gizmo" -> "move"; "Rotate gizmo" -> "rotate"; "Scale gizmo" -> "scale"; else -> "tile"
+                "Hand (orbit/pan)" -> "hand"; "Move gizmo" -> "move"; "Rotate gizmo" -> "rotate"; "Scale gizmo" -> "scale"
+                "Sculpt terrain \u2191" -> "sculptUp"; "Sculpt terrain \u2193" -> "sculptDown"; else -> "tile"
             }
             btnTool.text = "Tool: ${tool.replaceFirstChar { it.uppercase() }}"
             if (tool == "tile") showMode(true)
@@ -879,6 +970,7 @@ class MainActivity : AppCompatActivity() {
         buildBox.addView(smallLabel("Android Export & Project Settings", 11f, "#8fd8cb"))
         btnRow(
             "Export .east.json" to { exportLauncher.launch(project.name.replace(Regex("[^A-Za-z0-9 _-]"), "_") + ".east.json") },
+            "Export player_project.json" to { exportLauncher.launch("player_project.json") },
             "Import .east.json" to { pendingAssetKind = "project"; importLauncher.launch(arrayOf("application/json", "text/plain")) },
             "New Project…" to { showNewProjectDialog() }
         )
@@ -955,7 +1047,7 @@ class MainActivity : AppCompatActivity() {
         btnRow(
             "Import Image" to { pendingAssetKind = "texture"; importLauncher.launch(arrayOf("image/*")) },
             "Import Lua" to { pendingAssetKind = "script"; importLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
-            "Import OBJ/glTF" to { pendingAssetKind = "mesh"; importLauncher.launch(arrayOf("text/*", "application/octet-stream", "model/*")) },
+            "Import OBJ/glTF/GLB/.bin" to { pendingAssetKind = "mesh"; importLauncher.launch(arrayOf("text/*", "application/octet-stream", "model/*")) },
             "Import Project" to { pendingAssetKind = "project"; importLauncher.launch(arrayOf("application/json", "text/plain")) }
         )
         assetsBox.addView(smallLabel("Imported assets are assigned in the Inspector (Texture / Mesh asset dropdowns).", 9f, "#7f95ab"))

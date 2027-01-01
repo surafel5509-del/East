@@ -197,10 +197,21 @@ class View2D(context: Context) : View(context) {
         paint.reset(); paint.isAntiAlias = true
         if (bmp != null) {
             paint.style = Paint.Style.FILL
+            // Sprite-sheet: frameCount frames laid out horizontally.
+            val srcRect = if (spr.frameCount > 1) {
+                val fw = bmp.width / spr.frameCount
+                val frameIdx = (kotlin.math.floor(time * spr.frameSpeed).toLong() % spr.frameCount).toInt()
+                android.graphics.Rect(frameIdx * fw, 0, (frameIdx + 1) * fw, bmp.height)
+            } else null
             if (spr.flipX) {
                 canvas.save(); canvas.scale(-1f, 1f, cx, cy)
-                canvas.drawBitmap(bmp, null, RectF(x0, y0, x1, y1), paint); canvas.restore()
-            } else canvas.drawBitmap(bmp, null, RectF(x0, y0, x1, y1), paint)
+                if (srcRect != null) canvas.drawBitmap(bmp, srcRect, RectF(x0, y0, x1, y1), paint)
+                else canvas.drawBitmap(bmp, null, RectF(x0, y0, x1, y1), paint)
+                canvas.restore()
+            } else {
+                if (srcRect != null) canvas.drawBitmap(bmp, srcRect, RectF(x0, y0, x1, y1), paint)
+                else canvas.drawBitmap(bmp, null, RectF(x0, y0, x1, y1), paint)
+            }
             return
         }
         paint.style = Paint.Style.FILL
@@ -215,7 +226,15 @@ class View2D(context: Context) : View(context) {
                 canvas.drawOval(cx - hw * 0.4f, y0 + (y1 - y0) * 0.2f, cx + hw * 0.1f, y0 + (y1 - y0) * 0.45f, paint)
             }
             "hero" -> {
-                val body = RectF(x0, cy, x1, y1)
+                // Walk-cycle legs (swing while moving horizontally).
+                val vx = kotlin.math.abs(o.physics?.velocity?.x ?: 0f)
+                val swing = if (vx > 0.2f) kotlin.math.sin(time * 14f) * (x1 - x0) * 0.22f else 0f
+                paint.color = Color.rgb(45, 55, 80)
+                val legH = (y1 - cy) * 0.35f
+                canvas.drawRect(x0 + (x1 - x0) * 0.18f + swing, y1 - legH, x0 + (x1 - x0) * 0.42f + swing, y1, paint)
+                canvas.drawRect(x0 + (x1 - x0) * 0.58f - swing, y1 - legH, x0 + (x1 - x0) * 0.82f - swing, y1, paint)
+                paint.color = colorOf(spr.color)
+                val body = RectF(x0, cy, x1, y1 - legH * 0.55f)
                 canvas.drawRoundRect(body, 8f, 8f, paint)
                 // head
                 paint.color = Color.rgb(255, 214, 170)

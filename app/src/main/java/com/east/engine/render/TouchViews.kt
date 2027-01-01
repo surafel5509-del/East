@@ -25,11 +25,15 @@ class EastGLView(context: Context, val renderer: GlRenderer) : GLSurfaceView(con
     var moveDragEnabled: () -> Boolean = { false }
     var onDragSelectedDelta: (Vec3) -> Unit = {}
     var isNearSelected: (Float, Float) -> Boolean = { _, _ -> false }
+    /** Sculpt mode: while enabled, one-finger drags sculpt instead of orbiting. */
+    var sculptEnabled: () -> Boolean = { false }
+    var onSculpt: (Float, Float) -> Unit = { _, _ -> }
 
     private var lastX = 0f; private var lastY = 0f
     private var downX = 0f; private var downY = 0f; private var downTime = 0L
     private var pinchDist = 0f
     private var draggingObject = false
+    private var sculpting = false
     private var lastGroundPoint: Vec3? = null
     private var longFired = false
     private val longRunnable = Runnable { if (!longFired) { longFired = true; onLongPress(downX, downY) } }
@@ -56,7 +60,9 @@ class EastGLView(context: Context, val renderer: GlRenderer) : GLSurfaceView(con
             MotionEvent.ACTION_DOWN -> {
                 lastX = event.x; lastY = event.y; downX = event.x; downY = event.y
                 downTime = System.currentTimeMillis(); longFired = false
-                draggingObject = moveDragEnabled() && isNearSelected(event.x, event.y)
+                sculpting = sculptEnabled()
+                if (sculpting) { removeCallbacks(longRunnable); onSculpt(event.x, event.y) }
+                draggingObject = !sculpting && moveDragEnabled() && isNearSelected(event.x, event.y)
                 if (draggingObject) {
                     lastGroundPoint = groundPoint(event.x, event.y, renderer.orbitTarget.y)
                     removeCallbacks(longRunnable)
@@ -65,7 +71,7 @@ class EastGLView(context: Context, val renderer: GlRenderer) : GLSurfaceView(con
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 removeCallbacks(longRunnable)
-                draggingObject = false
+                draggingObject = false; sculpting = false
                 if (event.pointerCount == 2) pinchDist = pointerDist(event)
             }
             MotionEvent.ACTION_MOVE -> {
@@ -86,7 +92,9 @@ class EastGLView(context: Context, val renderer: GlRenderer) : GLSurfaceView(con
                 } else if (event.pointerCount == 1) {
                     val dx = event.x - lastX; val dy = event.y - lastY
                     if (hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > 24f) removeCallbacks(longRunnable)
-                    if (draggingObject) {
+                    if (sculpting) {
+                        onSculpt(event.x, event.y)
+                    } else if (draggingObject) {
                         val gp = groundPoint(event.x, event.y, renderer.orbitTarget.y)
                         val prev = lastGroundPoint
                         if (gp != null && prev != null) onDragSelectedDelta(gp - prev)
@@ -103,7 +111,7 @@ class EastGLView(context: Context, val renderer: GlRenderer) : GLSurfaceView(con
                 val dt = System.currentTimeMillis() - downTime
                 val moved = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble())
                 if (dt < 350 && moved < 30f && !draggingObject && !longFired) onTap(event.x, event.y)
-                draggingObject = false; pinchDist = 0f
+                draggingObject = false; sculpting = false; pinchDist = 0f
             }
         }
         return true

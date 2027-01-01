@@ -112,13 +112,38 @@ object MeshFactory {
         return MeshData(pos.toFloatArray(), nor.toFloatArray(), uv.toFloatArray(), idx.toIntArray())
     }
 
-    fun cylinder(): MeshData = lathe(listOf(
+    fun cylinder(segments: Int = 24): MeshData = lathe(listOf(
         0f to -0.5f, 0.5f to -0.5f, 0.5f to 0.5f, 0f to 0.5f
-    ))
+    ), segments)
 
-    fun cone(): MeshData = lathe(listOf(
+    fun cone(segments: Int = 24): MeshData = lathe(listOf(
         0f to -0.5f, 0.5f to -0.5f, 0f to 0.5f
-    ))
+    ), segments)
+
+    /** Heightfield terrain grid (centred), smooth normals from finite differences. */
+    fun terrainMesh(width: Int, height: Int, cellSize: Float, heights: List<Float>): MeshData {
+        fun h(ix: Int, iz: Int): Float {
+            val x = ix.coerceIn(0, width - 1); val z = iz.coerceIn(0, height - 1)
+            return heights.getOrElse(z * width + x) { 0f }
+        }
+        val pos = ArrayList<Float>(); val nor = ArrayList<Float>(); val uvA = ArrayList<Float>()
+        for (iz in 0 until height) for (ix in 0 until width) {
+            val x = (ix - width / 2f) * cellSize; val z = (iz - height / 2f) * cellSize
+            val y = h(ix, iz)
+            pos.addAll(listOf(x, y, z))
+            val dx = (h(ix + 1, iz) - h(ix - 1, iz)) / (2f * cellSize)
+            val dz = (h(ix, iz + 1) - h(ix, iz - 1)) / (2f * cellSize)
+            val n = Vec3(-dx, 1f, -dz).normalized()
+            nor.addAll(listOf(n.x, n.y, n.z))
+            uvA.addAll(listOf(ix / 4f, iz / 4f))
+        }
+        val idx = ArrayList<Int>()
+        for (iz in 0 until height - 1) for (ix in 0 until width - 1) {
+            val a = iz * width + ix; val b = a + 1; val c = a + width; val d = c + 1
+            idx.addAll(listOf(a, c, b, b, c, d))
+        }
+        return MeshData(pos.toFloatArray(), nor.toFloatArray(), uvA.toFloatArray(), idx.toIntArray())
+    }
 
     fun capsule(): MeshData {
         // radius 0.25, straight section y in [-0.25, 0.25], hemispheric caps.
@@ -212,16 +237,55 @@ object MeshFactory {
     }
 
     /* ---------------- glTF (JSON, embedded buffers) import ---------------- */
-    fun parseGltf(text: String): MeshData {
+    @Volatile var glbBinary: ByteArray? = null
+    @Volatile var resolveExternalBuffer: ((String) -> ByteArray?)? = null
+
+    fun parseGltf(text: String, resolveExternal: ((String) -> ByteArray?)? = null): MeshData {
+        val prevResolver = resolveExternalBuffer
+        resolveExternalBuffer = resolveExternal
+        try { return parseGltfRoot(text) } finally { resolveExternalBuffer = prevResolver }
+    }
+
+    /** Binary glTF (.glb): 12-byte header + JSON chunk + BIN chunk. */
+    fun parseGlb(bytes: ByteArray, resolveExternal: ((String) -> ByteArray?)? = null): MeshData {
+        if (bytes.size < 20) throw IllegalArgumentException("GLB: file too small")
+        val view = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val magic = view.getInt(0)
+        if (magic != 0x46546C67) throw IllegalArgumentException("GLB: bad magic (expected 'glTF')")
+        var off = 12
+        var jsonText: String? = null
+        var bin: ByteArray? = null
+        while (off + 8 <= bytes.size) {
+            val len = view.getInt(off); val type = view.getInt(off + 4)
+            if (len < 0 || off + 8 + len > bytes.size) break
+            val chunk = bytes.copyOfRange(off + 8, off + 8 + len)
+            when (type) {
+                0x4E4F534A -> jsonText = String(chunk, Charsets.UTF_8) // JSON
+                0x004E4942 -> bin = chunk // BIN 
+            }
+            off += 8 + len
+        }
+        val json = jsonText ?: throw IllegalArgumentException("GLB: no JSON chunk")
+        val prevBin = glbBinary; val prevResolver = resolveExternalBuffer
+        glbBinary = bin; resolveExternalBuffer = resolveExternal
+        try { return parseGltfRoot(json) } finally { glbBinary = prevBin; resolveExternalBuffer = prevResolver }
+    }
+
+    private fun parseGltfRoot(text: String): MeshData {
         val root = Json.parse(text).asMap()
         val buffers = root["buffers"].asList()
         if (buffers.isEmpty()) throw IllegalArgumentException("glTF: no buffers (external .bin not supported in this build)")
         fun bufferBytes(i: Int): ByteArray {
             val uri = buffers[i].asMap()["uri"].asString()
-            if (!uri.startsWith("data:")) throw IllegalArgumentException("glTF: external buffer '$uri' not supported — export with embedded buffers")
-            val comma = uri.indexOf(',')
-            val b64 = uri.substring(comma + 1)
-            return Base64.getDecoder().decode(b64)
+            if (uri.startsWith("data:")) {
+                val comma = uri.indexOf(',')
+                return Base64.getDecoder().decode(uri.substring(comma + 1))
+            }
+            // GLB binary chunk (buffer index 0 supplied by parseGlb) or external .bin asset.
+            glbBinary?.let { return it }
+            val name = uri.substringAfterLast('/')
+            val external = resolveExternalBuffer?.invoke(name) ?: throw IllegalArgumentException("glTF: external buffer '$uri' not imported — import the .bin file as an asset first")
+            return external
         }
         val bufferViews = root["bufferViews"].asList()
         val accessors = root["accessors"].asList()

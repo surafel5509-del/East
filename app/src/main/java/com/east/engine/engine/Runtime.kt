@@ -6,6 +6,9 @@ import com.east.engine.math.Vec3
 import com.east.engine.model.GameObject
 import com.east.engine.model.Project
 import com.east.engine.model.Scene
+import com.east.engine.model.VAction
+import com.east.engine.model.VContext
+import com.east.engine.model.VisualScriptEngine
 import com.east.engine.model.objectFromMap
 import com.east.engine.model.objectToMap
 import com.east.engine.physics.PhysicsWorld
@@ -58,6 +61,7 @@ class Runtime(
 
     var physics = PhysicsWorld(project.active, project.active.settings.gravity)
     val luaStates = HashMap<String, LuaRuntime>()
+    val vsEngines = HashMap<String, VisualScriptEngine>()
     val particlePools = HashMap<String, ParticlePool>()
     private val navIndex = HashMap<String, Int>()
     private val animBase = HashMap<String, Vec3>()
@@ -85,7 +89,7 @@ class Runtime(
         is2DSceneOverride = detect2D()
         snapshot = scene.objects.map { objectFromMap(objectToMap(it)) }
         physics = PhysicsWorld(scene, scene.settings.gravity)
-        luaStates.clear(); particlePools.clear(); navIndex.clear(); animBase.clear(); animBaseScale.clear()
+        luaStates.clear(); vsEngines.clear(); particlePools.clear(); navIndex.clear(); animBase.clear(); animBaseScale.clear()
         startedLua = false
         time = 0f; paused = false; playing = true
         // Lua states for scripted objects.
@@ -100,6 +104,9 @@ class Runtime(
                 animBase[o.id] = o.transform.position.copyMutable()
                 animBaseScale[o.id] = o.transform.scale.copyMutable()
             }
+            o.visualScript?.let { vs ->
+                if (vs.nodes.isNotEmpty()) vsEngines[o.id] = VisualScriptEngine(vs)
+            }
             o.particles?.let { def ->
                 val pool = ParticlePool(def.count)
                 for (i in 0 until def.count) { pool.respawn(i, o.transform.position.x, o.transform.position.y, o.transform.position.z, def.spread, def.lifetime, is2D()); pool.ages[i] = Random.nextFloat() * def.lifetime }
@@ -108,6 +115,10 @@ class Runtime(
             o.audio?.let { def -> if (def.autoPlay) audio.startLoop(o.id, def.freq, def.wave, def.volume) }
         }
         for ((_, rt) in luaStates) if (!rt.start()) onLog("error", "[${rt.objectName}] ${rt.lastError}")
+        for (o in scene.objects.toList()) {
+            val eng = vsEngines[o.id] ?: continue
+            applyVActions(o, eng.trigger("EV_START", vContext(o, twoD = is2D())), dt = 0.016f)
+        }
         startedLua = true
         onLog("info", "▶ Play started (${if (is2D()) "2D" else "3D"} scene '${scene.name}')")
     }
@@ -116,7 +127,7 @@ class Runtime(
         if (!playing) return
         playing = false
         luaStates.values.forEach { it.close() }
-        luaStates.clear()
+        luaStates.clear(); vsEngines.clear()
         audio.stopAll()
         if (restore) {
             scene.objects.clear()
@@ -139,6 +150,9 @@ class Runtime(
 
         // 2) Animation clips.
         stepAnimation(dt)
+
+        // 2b) Built-in character controllers (axis movement + grounded jump).
+        stepCharacter(dt, twoD)
 
         // 3) Lua Update per scripted object.
         for (o in sc.objects.toList()) {
@@ -168,6 +182,13 @@ class Runtime(
             rt.drainSceneLoads().forEach { onSceneLoad(it) }
         }
 
+        // 3b) Visual scripting Update events.
+        for (o in sc.objects.toList()) {
+            val eng = vsEngines[o.id] ?: continue
+            if (!o.active) continue
+            applyVActions(o, eng.trigger("EV_UPDATE", vContext(o, twoD)), dt)
+        }
+
         // 4) Physics substeps (max 120 Hz).
         val steps = maxOf(1, kotlin.math.ceil(dt / (1f / 120f)).toInt())
         val sub = dt / steps
@@ -183,6 +204,9 @@ class Runtime(
             if (rt != null) {
                 if (!rt.collision(ev.otherName)) onLog("error", "[${self.name}] ${rt.lastError}")
                 rt.drainLogs().forEach { onLog("lua", "[${self.name}] $it") }
+            }
+            vsEngines[ev.selfId]?.let { eng ->
+                applyVActions(self, eng.trigger("EV_COLLISION", vContext(self, twoD, ev.otherName)), dt)
             }
             if (ev.trigger) {
                 val other = sc.find(ev.otherId)
@@ -221,6 +245,66 @@ class Runtime(
                 (def.volume / (1f + d * 0.12f)).coerceIn(0f, 1f)
             } else def.volume
             audio.setLoopGain(o.id, gain)
+        }
+    }
+
+
+    private fun vContext(o: GameObject, twoD: Boolean, otherName: String = ""): VContext = VContext(
+        axisH = axisH, axisV = axisV,
+        grounded = physics.isGrounded(o),
+        keys = if (keysCsv.isBlank()) emptySet() else keysCsv.split(",").toSet(),
+        time = time,
+        pos = o.transform.position.copyMutable(),
+        otherName = otherName
+    )
+
+    fun applyVActions(o: GameObject, actions: List<VAction>, dt: Float) {
+        for (a in actions) {
+            when (a.kind) {
+                "print" -> onLog("lua", "[${o.name}] ${a.text}")
+                "translate" -> if (a.nums.size >= 3) o.transform.position += Vec3(a.nums[0], a.nums[1], a.nums[2])
+                "rotateY" -> if (a.nums.isNotEmpty()) o.transform.rotation.y += a.nums[0]
+                "addVel" -> {
+                    if (a.nums.size >= 3) {
+                        val v = Vec3(a.nums[0], a.nums[1], a.nums[2])
+                        val phys = o.physics
+                        if (phys != null) phys.velocity += v else o.transform.position += v * dt
+                    }
+                }
+                "setVel" -> {
+                    if (a.nums.size >= 3) {
+                        val v = Vec3(a.nums[0], a.nums[1], a.nums[2])
+                        val phys = o.physics
+                        if (phys != null) phys.velocity = v else o.transform.position += v * dt
+                    }
+                }
+                "tone" -> if (a.nums.size >= 2) audio.playTone(a.nums[0], a.nums[1], 0.5f)
+                "setActive" -> if (a.nums.isNotEmpty()) o.active = a.nums[0] != 0f
+                "loadScene" -> onSceneLoad(a.text)
+            }
+        }
+    }
+
+    private fun stepCharacter(dt: Float, twoD: Boolean) {
+        for (o in scene.objects) {
+            val ch = o.character ?: continue
+            if (!ch.enabled || !o.active) continue
+            val phys = o.physics
+            val groundedNow = physics.isGrounded(o)
+            val jump = keysCsv.split(",").contains("Space") && groundedNow
+            if (phys != null) {
+                if (twoD) {
+                    phys.velocity.x = axisH * ch.speed
+                } else {
+                    phys.velocity.x = axisH * ch.speed
+                    phys.velocity.z = -axisV * ch.speed
+                }
+                if (jump) phys.velocity.y = ch.jumpPower
+            } else {
+                // No physics body: direct translation (jump needs a Physics component for gravity).
+                if (twoD) o.transform.position.x += axisH * ch.speed * dt
+                else { o.transform.position.x += axisH * ch.speed * dt; o.transform.position.z += -axisV * ch.speed * dt }
+            }
         }
     }
 

@@ -11,6 +11,7 @@ import com.east.engine.math.Vec3
 import com.east.engine.model.*
 
 interface PanelCallbacks {
+    fun onOpenNodes() {}
     fun onChanged(pushUndo: Boolean = true)
     fun onSelect(id: String?)
     fun onDuplicate(id: String)
@@ -246,6 +247,7 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
             val patterns = listOf("rect", "circle", "hero", "enemy", "coin", "tile")
             spinnerRow(b, "Pattern", patterns, patterns.indexOf(spr.pattern).coerceAtLeast(0), { it }) { spr.pattern = it }
             switchRow(b, "Flip X", spr.flipX) { spr.flipX = it }
+            numFieldRow(b, "Frame speed", spr.frameSpeed) { spr.frameSpeed = it }
             textureSpinner(b, "Texture", spr.textureAssetId, project) { spr.textureAssetId = it }
         }
 
@@ -262,6 +264,15 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
             sliderRow(b, "Emission I", m.emissionIntensity, 0f, 3f) { m.emissionIntensity = it }
             spinnerRow(b, "Shader", ShaderKind.values().toList(), ShaderKind.values().indexOf(m.shader), { it.name }) { m.shader = it }
             textureSpinner(b, "Albedo tex", m.textureAssetId, project) { m.textureAssetId = it }
+            sliderRow(b, "Sky reflection", m.envIntensity, 0f, 2f) { m.envIntensity = it }
+            switchRow(b, "LOD enabled", mesh.lodEnabled) { mesh.lodEnabled = it }
+            numFieldRow(b, "LOD distance", mesh.lodDistance) { mesh.lodDistance = it }
+            if (m.shader == ShaderKind.CUSTOM) {
+                b.addView(label("Custom GLSL fragment — set `col`. Vars: albedo, N, V, uv, worldPos, uTime. Invalid GLSL falls back to PBR + console error.", 9f, Color.parseColor("#7f95ab")))
+                val ce = editText(m.customFragment, multiline = true) { m.customFragment = it }
+                ce.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                b.addView(ce)
+            }
         }
 
         // Light
@@ -393,6 +404,64 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
             b.addView(label("Brush: ${when(tilePaintBrush){0->"erase";1->"solid";else->"deco"}} — enable Tile tool in toolbar, then tap the 2D view.", 9f, Color.parseColor("#7f95ab")))
         }
 
+        // Terrain
+        obj.terrain?.let { tm ->
+            val b = section(container, "Terrain (sculptable)", { obj.terrain = null })
+            b.addView(label("${tm.width} x ${tm.height} cells, size ${tm.cellSize}", 10f, Color.parseColor("#7f95ab")))
+            numFieldRow(b, "Cell size", tm.cellSize) { tm.cellSize = it; tm.version++ }
+            colorRow(b, "Color", tm.material.color) { tm.material.color = it }
+            sliderRow(b, "Roughness", tm.material.roughness, 0.03f, 1f) { tm.material.roughness = it }
+            val r = row()
+            r.addView(smallBtn("Flatten") { tm.flatten(); cb.onChanged(); cb.refreshAll() })
+            r.addView(smallBtn("Random hills") { tm.randomHills(); cb.onChanged(); cb.refreshAll() })
+            b.addView(r)
+            b.addView(label("Sculpt: Tool menu -> Sculpt raise/lower, then drag on the 3D view. Balls roll on it in Play.", 9f, Color.parseColor("#7f95ab")))
+        }
+
+        // Character controller
+        obj.character?.let { ch ->
+            val b = section(container, "Character Controller", { obj.character = null })
+            switchRow(b, "Enabled", ch.enabled) { ch.enabled = it }
+            numFieldRow(b, "Speed", ch.speed) { ch.speed = it }
+            numFieldRow(b, "Jump power", ch.jumpPower) { ch.jumpPower = it }
+            b.addView(label("Uses Input axes (WASD/joystick). Jump = Space while grounded. Add Physics for gravity.", 9f, Color.parseColor("#7f95ab")))
+        }
+
+        // Joints involving this object
+        run {
+            val mine = scene.joints.filter { it.aId == obj.id || it.bId == obj.id }
+            val b = section(container, "Joints (${mine.size})")
+            for (j in mine) {
+                val other = scene.find(if (j.aId == obj.id) j.bId else j.aId)
+                val jr = row()
+                jr.addView(label("⇄ ${other?.name ?: "?"}  rest ${if (j.restLength < 0) "auto" else fmt(j.restLength)}", 10f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                jr.addView(smallBtn("Del") { scene.joints.remove(j); cb.onChanged(); cb.refreshAll() })
+                b.addView(jr)
+            }
+            val others = scene.objects.filter { it.id != obj.id && it.physics != null }
+            if (others.isNotEmpty()) {
+                var pickIdx = 0
+                spinnerRow(b, "Connect to", others, 0, { it.name }) { pickIdx = others.indexOf(it) }
+                b.addView(smallBtn("+ Distance joint") {
+                    val target = others.getOrNull(pickIdx) ?: return@smallBtn
+                    scene.joints.add(JointDef(aId = obj.id, bId = target.id, restLength = -1f, stiffness = 0.8f))
+                    cb.onChanged(); cb.refreshAll()
+                    cb.onLog("info", "Joint ${obj.name} ⇄ ${target.name} (rest length auto)")
+                })
+            }
+        }
+
+        // Visual scripting
+        obj.visualScript?.let { vs ->
+            val b = section(container, "Visual Script (${vs.nodes.size} nodes)", { obj.visualScript = null })
+            b.addView(label("${vs.links.size} links. Runs in Play alongside Lua.", 10f, Color.parseColor("#7f95ab")))
+            val r = row()
+            r.addView(smallBtn("Open node editor") { cb.onOpenNodes() })
+            r.addView(smallBtn("Starter graph") { val g = VNodeTypes.starterGraph(); vs.nodes.clear(); vs.nodes.addAll(g.nodes); vs.links.clear(); vs.links.addAll(g.links); cb.onChanged(); cb.refreshAll(); cb.onLog("info", "Starter visual graph installed on ${obj.name}") })
+            r.addView(smallBtn("Clear") { vs.nodes.clear(); vs.links.clear(); cb.onChanged(); cb.refreshAll() })
+            b.addView(r)
+        }
+
         // Add component
         val add = section(container, "+ Component")
         val r1 = row()
@@ -413,6 +482,11 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
         if (obj.particles == null) r3.addView(smallBtn("Particles") { obj.particles = ParticleDef(); cb.onChanged(); cb.refreshAll() })
         if (obj.tilemap == null) r3.addView(smallBtn("Tilemap") { val t = TilemapDef(); t.ensureTiles(); obj.tilemap = t; cb.onChanged(); cb.refreshAll() })
         add.addView(r3)
+        val r4 = row()
+        if (obj.terrain == null) r4.addView(smallBtn("Terrain") { val t = TerrainDef(); t.randomHills(7, 1.6f); obj.terrain = t; cb.onChanged(); cb.refreshAll() })
+        if (obj.character == null) r4.addView(smallBtn("Character") { obj.character = CharacterDef(); cb.onChanged(); cb.refreshAll() })
+        if (obj.visualScript == null) r4.addView(smallBtn("VisualScript") { obj.visualScript = VNodeTypes.starterGraph(); cb.onChanged(); cb.refreshAll(); cb.onLog("info", "Visual script added — edit it in the Nodes tab") })
+        add.addView(r4)
     }
 
     private fun vecRowPing(parent: LinearLayout, name: String, value: Float, set: (Float) -> Unit) {
