@@ -11,6 +11,7 @@ import com.east.engine.model.Json
 import com.east.engine.model.asMap
 import com.east.engine.model.asString
 import com.east.engine.model.asList
+import com.east.engine.model.asFloat
 import com.east.engine.model.asInt
 import java.util.Base64
 import kotlin.math.PI
@@ -459,10 +460,9 @@ object MeshFactory {
         if (skins.isEmpty()) throw IllegalArgumentException("glTF: asset has no skin — this mesh is not skinned")
         // Pick the skin used by some node, else skin 0; use that node's mesh if present.
         var skinIdx = 0; var meshIdx = 0
-        for ((i, nAny) in nodes.withIndex()) {
+        for (nAny in nodes) {
             val n = nAny.asMap()
             if (n.containsKey("skin")) { skinIdx = n["skin"].asInt(0); if (n.containsKey("mesh")) meshIdx = n["mesh"].asInt(0); break }
-            val _ = i
         }
         val skin = skins[skinIdx].asMap()
         val jointNodes = skin["joints"].asList().map { it.asInt() }

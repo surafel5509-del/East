@@ -1,6 +1,7 @@
 package com.east.engine.math
 
 import kotlin.math.PI
+import kotlin.math.acos
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin

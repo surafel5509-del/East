@@ -11,6 +11,7 @@ import com.east.engine.math.parseColor
 import com.east.engine.model.AssetDef
 import com.east.engine.model.GameObject
 import com.east.engine.model.LightType
+import com.east.engine.model.MaterialDef
 import com.east.engine.model.MeshShape
 import com.east.engine.model.Project
 import com.east.engine.model.Scene
