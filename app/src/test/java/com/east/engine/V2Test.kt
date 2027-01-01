@@ -131,7 +131,7 @@ class V2Test {
         tm.sculpt(2, 2, 1, 1f)
         val mesh = MeshFactory.terrainMesh(5, 4, 1f, tm.heights)
         assertEquals(20, mesh.vertexCount)
-        assertEquals(36, mesh.indices!!.size)
+        assertEquals(72, mesh.indices!!.size)
     }
 
     @Test fun glbImport() {
