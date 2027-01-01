@@ -11,6 +11,7 @@ import com.east.engine.model.Json
 import com.east.engine.model.asMap
 import com.east.engine.model.asString
 import com.east.engine.model.asList
+import com.east.engine.model.asBool
 import com.east.engine.model.asFloat
 import com.east.engine.model.asInt
 import java.util.Base64
