@@ -118,7 +118,7 @@ class GlRenderer(
         val fbo = IntArray(1); GLES30.glGenFramebuffers(1, fbo, 0); shadowFbo = fbo[0]
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo)
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_TEXTURE_2D, shadowTex, 0)
-        GLES30.glDrawBuffer(GLES30.GL_NONE); GLES30.glReadBuffer(GLES30.GL_NONE)
+        GLES30.glDrawBuffers(1, intArrayOf(GLES30.GL_NONE), 0); GLES30.glReadBuffer(GLES30.GL_NONE)
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
         if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) { lastError = "Shadow FBO incomplete: $status"; onError(lastError) }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -241,7 +241,7 @@ class GlRenderer(
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
             android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
-            android.opengl.GLUtils.generateMipmap(GLES30.GL_TEXTURE_2D)
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
             bmp.recycle()
             texCache[assetId] = tex[0]
             tex[0]

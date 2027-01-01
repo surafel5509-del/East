@@ -241,8 +241,8 @@ object MeshFactory {
                 val at = offset + i * stride + c * (if (comp == 5126) 4 else 2)
                 out[i * comps + c] = when (comp) {
                     5126 -> view.getFloat(at)
-                    5123 -> ((view.getShort(at).toInt() and 0xFFFF) / 65535f)
-                    5121 -> view.get(at).toInt() and 0xFF / 255f
+                    5123 -> ((view.getShort(at).toInt() and 0xFFFF).toFloat() / 65535f)
+                    5121 -> ((view.get(at).toInt() and 0xFF).toFloat() / 255f)
                     else -> view.getFloat(at)
                 }
             }

@@ -343,10 +343,12 @@ class MainActivity : AppCompatActivity() {
         }
         glView.moveDragEnabled = { !runtime.playing && (tool == "move" || tool == "rotate" || tool == "scale") }
         glView.isNearSelected = { x, y ->
-            val sel = selectedId?.let { project.active.find(it) } ?: return@isNearSelected false
-            val w = project.active.worldOf(sel)
-            val p = glRenderer.projectToScreen(w.position, glView.width.toFloat(), glView.height.toFloat())
-            if (p == null) false else hypot((x - p.first).toDouble(), (y - p.second).toDouble()) < dp(80)
+            val sel = selectedId?.let { project.active.find(it) }
+            if (sel == null) false else {
+                val w = project.active.worldOf(sel)
+                val p = glRenderer.projectToScreen(w.position, glView.width.toFloat(), glView.height.toFloat())
+                if (p == null) false else hypot((x - p.first).toDouble(), (y - p.second).toDouble()) < dp(80)
+            }
         }
         glView.onDragSelectedDelta = { delta ->
             val sel = selectedId?.let { project.active.find(it) }
