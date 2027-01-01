@@ -502,7 +502,6 @@ Java_com_east_engine_lua_LuaRuntime_nativeGetNamedMoves(JNIEnv* env, jobject thi
     return out;
 }
 
-JNIEXPORT jstring JNICALL
 static void appendHex(std::string& out, const std::string& s) {
     static const char* hexd = "0123456789abcdef";
     for (unsigned char c : s) { out.push_back(hexd[c >> 4]); out.push_back(hexd[c & 15]); }
@@ -531,6 +530,7 @@ Java_com_east_engine_lua_LuaRuntime_nativeStorageDump(JNIEnv* env, jclass clazz)
     return env->NewStringUTF(out.c_str());
 }
 
+JNIEXPORT jstring JNICALL
 Java_com_east_engine_lua_LuaRuntime_nativeGetSceneLoads(JNIEnv* env, jobject thiz, jlong h) {
     (void)thiz;
     EastState* s = fromHandle(h);
