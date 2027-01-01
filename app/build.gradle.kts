@@ -6,7 +6,6 @@ plugins {
 android {
     namespace = "com.east.engine"
     compileSdk = 34
-    ndkVersion = "26.3.11579265"
 
     defaultConfig {
         applicationId = "com.east.engine"
@@ -46,7 +45,6 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
         }
     }
 
