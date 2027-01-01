@@ -92,7 +92,7 @@ int l_print(lua_State* L) {
     char buf[1024] = "";
     int top = lua_gettop(L);
     for (int i = 1; i <= top; i++) {
-        const char* piece = luaL_tolstring(L, i, "");
+        const char* piece = luaL_tolstring(L, i, nullptr);
         if (i > 1) strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
         strncat(buf, piece ? piece : "", sizeof(buf) - strlen(buf) - 1);
         lua_pop(L, 1);
