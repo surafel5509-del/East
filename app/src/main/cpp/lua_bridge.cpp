@@ -13,6 +13,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <map>
+#include <string>
 
 extern "C" {
 #include "lua.h"
@@ -26,6 +28,11 @@ constexpr int MAX_LOG = 16384;
 constexpr int MAX_TONES = 64;
 constexpr int MAX_VEL = 64;
 constexpr int MAX_NAMED = 64;
+
+// Persistent key/value storage shared by all Lua states (Lua Storage API).
+// Kotlin mirrors this map to an app-private JSON file via the JNI dump/set below.
+std::map<std::string, std::string> g_storage;
+
 
 struct EastState {
     lua_State* L = nullptr;
@@ -228,6 +235,31 @@ int sc_load(lua_State* L) {
     return 0;
 }
 
+int s_storageSet(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    if (lua_isnil(L, 2)) g_storage.erase(key);
+    else g_storage[key] = luaL_checkstring(L, 2);
+    return 0;
+}
+
+int s_storageGet(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    auto it = g_storage.find(key);
+    if (it == g_storage.end()) lua_pushnil(L);
+    else lua_pushstring(L, it->second.c_str());
+    return 1;
+}
+
+int s_storageKeys(lua_State* L) {
+    lua_newtable(L);
+    int i = 1;
+    for (const auto& kv : g_storage) {
+        lua_pushstring(L, kv.first.c_str());
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
 void setTableFunc(lua_State* L, const char* table, const char* name, lua_CFunction fn) {
     lua_getglobal(L, table);
     lua_pushcfunction(L, fn);
@@ -270,6 +302,13 @@ void registerApi(lua_State* L) {
     lua_setglobal(L, "print");
     lua_pushcfunction(L, l_print);
     lua_setglobal(L, "Log");
+
+    lua_pushcfunction(L, s_storageSet);
+    lua_setglobal(L, "east_storage_set");
+    lua_pushcfunction(L, s_storageGet);
+    lua_setglobal(L, "east_storage_get");
+    lua_pushcfunction(L, s_storageKeys);
+    lua_setglobal(L, "east_storage_keys");
 }
 
 EastState* fromHandle(jlong h) { return reinterpret_cast<EastState*>(static_cast<uintptr_t>(h)); }
@@ -464,6 +503,34 @@ Java_com_east_engine_lua_LuaRuntime_nativeGetNamedMoves(JNIEnv* env, jobject thi
 }
 
 JNIEXPORT jstring JNICALL
+static void appendHex(std::string& out, const std::string& s) {
+    static const char* hexd = "0123456789abcdef";
+    for (unsigned char c : s) { out.push_back(hexd[c >> 4]); out.push_back(hexd[c & 15]); }
+}
+
+JNIEXPORT void JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeStorageSet(JNIEnv* env, jclass clazz, jstring jkey, jstring jvalue) {
+    (void)clazz;
+    const char* k = jkey ? env->GetStringUTFChars(jkey, nullptr) : "";
+    const char* v = jvalue ? env->GetStringUTFChars(jvalue, nullptr) : "";
+    if (k) g_storage[k] = v ? v : "";
+    if (jvalue && v) env->ReleaseStringUTFChars(jvalue, v);
+    if (jkey && k) env->ReleaseStringUTFChars(jkey, k);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_east_engine_lua_LuaRuntime_nativeStorageDump(JNIEnv* env, jclass clazz) {
+    (void)clazz;
+    std::string out;
+    for (const auto& kv : g_storage) {
+        appendHex(out, kv.first);
+        out.push_back(' ');
+        appendHex(out, kv.second);
+        out.push_back('\n');
+    }
+    return env->NewStringUTF(out.c_str());
+}
+
 Java_com_east_engine_lua_LuaRuntime_nativeGetSceneLoads(JNIEnv* env, jobject thiz, jlong h) {
     (void)thiz;
     EastState* s = fromHandle(h);

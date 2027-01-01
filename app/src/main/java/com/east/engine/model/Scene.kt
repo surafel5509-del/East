@@ -101,6 +101,16 @@ class TerrainDef(
 }
 
 /** Built-in character controller: axis movement + grounded jump, applied by Runtime. */
+/** Skeletal animation playback on a skinned mesh (glTF skin) or the built-in procedural rig. */
+data class SkeletalDef(
+    var rig: String = "",          // "" = use the MeshDef CUSTOM asset; "builtin" = procedural walk rig
+    var clip: String = "",         // animation/clip name; "" = first clip
+    var speed: Float = 1f,
+    var playing: Boolean = true,
+    var loop: Boolean = true,
+    var time: Float = 0f           // runtime playhead (not serialized)
+)
+
 data class CharacterDef(
     var speed: Float = 4f,
     var jumpPower: Float = 9f,
@@ -192,8 +202,14 @@ data class TilemapDef(
     var height: Int = 16,
     var tileSize: Float = 1f,
     var tiles: MutableList<Int> = mutableListOf(),
-    var palette: MutableList<String> = mutableListOf("#00000000", "#5b8c5a", "#7a5a34", "#8899aa")
+    var palette: MutableList<String> = mutableListOf("#00000000", "#5b8c5a", "#7a5a34", "#8899aa"),
+    var textureAssetId: String? = null,
+    var tilePx: Int = 32
 ) {
+    /** Columns in the source sheet image for a tile size in pixels. */
+    fun sheetCols(bmpWidth: Int): Int = maxOf(1, bmpWidth / maxOf(1, tilePx))
+    fun sheetRows(bmpHeight: Int): Int = maxOf(1, bmpHeight / maxOf(1, tilePx))
+    fun sheetTileCount(bmpWidth: Int, bmpHeight: Int): Int = sheetCols(bmpWidth) * sheetRows(bmpHeight)
     fun ensureTiles() { if (tiles.size < width * height) tiles.addAll(List(width * height - tiles.size) { 0 }) }
     fun get(x: Int, y: Int): Int = if (x in 0 until width && y in 0 until height) tiles.getOrElse(y * width + x) { 0 } else 0
     fun set(x: Int, y: Int, v: Int) { ensureTiles(); if (x in 0 until width && y in 0 until height) tiles[y * width + x] = v }
@@ -219,7 +235,8 @@ class GameObject(
     var tilemap: TilemapDef? = null,
     var terrain: TerrainDef? = null,
     var character: CharacterDef? = null,
-    var visualScript: VisualScriptDef? = null
+    var visualScript: VisualScriptDef? = null,
+    var skeletal: SkeletalDef? = null
 ) {
     fun deepCopy(): GameObject {
         val c = GameObject(id, name, parentId, active,
@@ -231,7 +248,8 @@ class GameObject(
         c.script = script?.copy(); c.animation = animation?.copy(); c.audio = audio?.copy()
         nav?.let { c.nav = it.copy(waypoints = it.waypoints.map { w -> w.copyMutable() }.toMutableList()) }
         c.ui = ui?.copy(); c.particles = particles?.copy()
-        c.tilemap = tilemap?.let { TilemapDef(it.width, it.height, it.tileSize, it.tiles.toMutableList(), it.palette.toMutableList()) }
+        c.tilemap = tilemap?.let { TilemapDef(it.width, it.height, it.tileSize, it.tiles.toMutableList(), it.palette.toMutableList(), it.textureAssetId, it.tilePx) }
+        skeletal?.let { c.skeletal = it.copy(time = 0f) }
         terrain?.let { val t = TerrainDef(it.width, it.height, it.cellSize, it.heights.toMutableList(), it.material.copy(), it.version); c.terrain = t }
         c.character = character?.copy()
         visualScript?.let { vs ->
@@ -242,7 +260,7 @@ class GameObject(
         }
         return c
     }
-    fun hasVisibleGeometry(): Boolean = mesh != null || sprite != null || tilemap != null || particles != null || terrain != null
+    fun hasVisibleGeometry(): Boolean = mesh != null || sprite != null || tilemap != null || particles != null || terrain != null || skeletal != null
 }
 
 data class SceneSettings(
@@ -413,8 +431,9 @@ fun objectToMap(o: GameObject): Map<String, Any?> {
     o.nav?.let { m["nav"] = linkedMapOf("waypoints" to it.waypoints.map { w -> vecToMap(w) }, "speed" to it.speed.toDouble(), "loop" to it.loop) }
     o.ui?.let { m["ui"] = linkedMapOf("kind" to it.kind, "text" to it.text, "fontSize" to it.fontSize, "color" to it.color, "bg" to it.bg) }
     o.particles?.let { m["particles"] = linkedMapOf("count" to it.count, "color" to it.color, "size" to it.size.toDouble(), "lifetime" to it.lifetime.toDouble(), "gravity" to it.gravity.toDouble(), "spread" to it.spread.toDouble(), "emitting" to it.emitting) }
-    o.tilemap?.let { m["tilemap"] = linkedMapOf("width" to it.width, "height" to it.height, "tileSize" to it.tileSize.toDouble(), "tiles" to it.tiles.map { t -> t.toDouble() }, "palette" to it.palette) }
+    o.tilemap?.let { m["tilemap"] = linkedMapOf("width" to it.width, "height" to it.height, "tileSize" to it.tileSize.toDouble(), "tiles" to it.tiles.map { t -> t.toDouble() }, "palette" to it.palette, "tilePx" to it.tilePx, "textureAssetId" to (it.textureAssetId ?: "")) }
     o.terrain?.let { m["terrain"] = linkedMapOf("width" to it.width, "height" to it.height, "cellSize" to it.cellSize.toDouble(), "heights" to it.heights.map { h -> h.toDouble() }, "material" to materialToMap(it.material), "version" to it.version) }
+    o.skeletal?.let { m["skeletal"] = linkedMapOf("rig" to it.rig, "clip" to it.clip, "speed" to it.speed.toDouble(), "playing" to it.playing, "loop" to it.loop) }
     o.character?.let { m["character"] = linkedMapOf("speed" to it.speed.toDouble(), "jumpPower" to it.jumpPower.toDouble(), "enabled" to it.enabled) }
     o.visualScript?.let { vs -> m["visualScript"] = linkedMapOf(
         "nodes" to vs.nodes.map { n -> linkedMapOf<String, Any?>("id" to n.id, "type" to n.type, "x" to n.x.toDouble(), "y" to n.y.toDouble(), "params" to n.params) },
@@ -454,10 +473,12 @@ fun objectFromMap(m: Map<String, Any?>): GameObject {
     m["ui"].asMap().let { if (it.isNotEmpty()) o.ui = UiDef(it["kind"].asString("label"), it["text"].asString(), it["fontSize"].asInt(16), it["color"].asString(), it["bg"].asString("#00000000")) }
     m["particles"].asMap().let { if (it.isNotEmpty()) o.particles = ParticleDef(it["count"].asInt(60), it["color"].asString(), it["size"].asFloat(0.1f), it["lifetime"].asFloat(1.4f), it["gravity"].asFloat(-3f), it["spread"].asFloat(2f), it["emitting"].asBool(true)) }
     m["tilemap"].asMap().let { if (it.isNotEmpty()) o.tilemap = TilemapDef(it["width"].asInt(32), it["height"].asInt(16), it["tileSize"].asFloat(1f),
-        it["tiles"].asList().map { t -> t.asInt() }.toMutableList(), it["palette"].asList().map { c -> c.asString() }.toMutableList().also { if (it.isEmpty()) it.add("#00000000") }) }
+        it["tiles"].asList().map { t -> t.asInt() }.toMutableList(), it["palette"].asList().map { c -> c.asString() }.toMutableList().also { if (it.isEmpty()) it.add("#00000000") },
+        textureAssetId = it["textureAssetId"].asString("").ifEmpty { null }, tilePx = maxOf(1, it["tilePx"].asInt(32))) }
     m["terrain"].asMap().let { if (it.isNotEmpty()) { val t = TerrainDef(it["width"].asInt(24), it["height"].asInt(24), it["cellSize"].asFloat(1f),
         it["heights"].asList().map { h -> h.asFloat() }.toMutableList(), materialFromMap(it["material"].asMap()), it["version"].asInt(0)); t.ensureHeights(); o.terrain = t } }
     m["character"].asMap().let { if (it.isNotEmpty()) o.character = CharacterDef(it["speed"].asFloat(4f), it["jumpPower"].asFloat(9f), it["enabled"].asBool(true)) }
+    m["skeletal"].asMap().let { if (it.isNotEmpty()) o.skeletal = SkeletalDef(it["rig"].asString(""), it["clip"].asString(""), it["speed"].asFloat(1f), it["playing"].asBool(true), it["loop"].asBool(true)) }
     m["visualScript"].asMap().let { if (it.isNotEmpty()) {
         val vs = VisualScriptDef()
         it["nodes"].asList().forEach { n ->

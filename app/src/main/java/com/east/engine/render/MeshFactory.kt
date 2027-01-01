@@ -1,6 +1,12 @@
 package com.east.engine.render
 
+import com.east.engine.math.Mat4
 import com.east.engine.math.Vec3
+import com.east.engine.math.quatAxisAngle
+import com.east.engine.math.quatMul
+import com.east.engine.model.AssetDef
+import com.east.engine.model.GameObject
+import com.east.engine.model.Project
 import com.east.engine.model.Json
 import com.east.engine.model.asMap
 import com.east.engine.model.asString
@@ -12,13 +18,36 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** One animation channel: a joint's translation/rotation/scale keyframes. */
+class AnimChannelData(val joint: Int, val path: String, val times: FloatArray, val values: FloatArray, val step: Boolean)
+
+/** A named glTF animation clip (or a procedurally generated one). */
+class AnimationClipData(val name: String, val duration: Float, val channels: List<AnimChannelData>)
+
+/** Skinned mesh + skeleton: rest pose per joint, hierarchy, and inverse bind matrices. */
+class SkeletalData(
+    val mesh: MeshData,
+    val jointNames: List<String>,
+    val inverseBind: List<FloatArray>,
+    val parents: List<Int>,          // parent joint index in skin order, -1 for roots
+    val restPos: List<Vec3>,
+    val restRot: List<FloatArray>,   // quaternions xyzw
+    val restScale: List<Vec3>
+) {
+    val jointCount: Int get() = jointNames.size
+}
+
 /** Interleaved-ready geometry: parallel arrays + index list (null index = triangle strip of 3s). */
 class MeshData(
     val positions: FloatArray,
     val normals: FloatArray,
     val uvs: FloatArray,
-    val indices: IntArray?
+    val indices: IntArray?,
+    /** Per-vertex skinning (4 influences/vertex) — non-null only for skinned meshes. */
+    val jointIndices: IntArray? = null,
+    val jointWeights: FloatArray? = null
 ) {
+    val isSkinned: Boolean get() = jointIndices != null && jointWeights != null
     val vertexCount: Int get() = positions.size / 3
     fun boundsRadius(): Float {
         var r = 0f
@@ -342,4 +371,392 @@ object MeshFactory {
         val indices = prim["indices"]?.let { accessorInts(it.asInt()) }
         return MeshData(positions, normals, uvs, indices)
     }
+
+    /* ---------------- Skeletal import (glTF skins + animations) ---------------- */
+
+    private fun assetBytes(a: AssetDef): ByteArray? {
+        a.dataUrl?.let { url ->
+            return try { Base64.getDecoder().decode(url.substringAfter(",")) } catch (e: Exception) { null }
+        }
+        return a.text?.toByteArray(Charsets.UTF_8)
+    }
+
+    fun parseSkeletal(text: String, resolveExternal: ((String) -> ByteArray?)? = null): Pair<SkeletalData, List<AnimationClipData>> =
+        parseSkeletalRoot(text, null, resolveExternal)
+
+    fun parseSkeletalGlb(bytes: ByteArray, resolveExternal: ((String) -> ByteArray?)? = null): Pair<SkeletalData, List<AnimationClipData>> {
+        if (bytes.size < 20) throw IllegalArgumentException("GLB: file too small")
+        val view = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        if (view.getInt(0) != 0x46546C67) throw IllegalArgumentException("GLB: bad magic (expected 'glTF')")
+        var off = 12; var jsonText: String? = null; var bin: ByteArray? = null
+        while (off + 8 <= bytes.size) {
+            val len = view.getInt(off); val type = view.getInt(off + 4)
+            if (len < 0 || off + 8 + len > bytes.size) break
+            val chunk = bytes.copyOfRange(off + 8, off + 8 + len)
+            when (type) { 0x4E4F534A -> jsonText = String(chunk, Charsets.UTF_8); 0x004E4942 -> bin = chunk }
+            off += 8 + len
+        }
+        return parseSkeletalRoot(jsonText ?: throw IllegalArgumentException("GLB: no JSON chunk"), bin, resolveExternal)
+    }
+
+    private fun parseSkeletalRoot(text: String, glbBin: ByteArray?, resolveExternal: ((String) -> ByteArray?)?): Pair<SkeletalData, List<AnimationClipData>> {
+        val root = Json.parse(text).asMap()
+        val buffers = root["buffers"].asList()
+        fun bufferBytes(i: Int): ByteArray {
+            val uri = buffers[i].asMap()["uri"].asString()
+            if (uri.startsWith("data:")) return Base64.getDecoder().decode(uri.substring(uri.indexOf(',') + 1))
+            glbBin?.let { return it }
+            val name = uri.substringAfterLast('/')
+            return resolveExternal?.invoke(name) ?: throw IllegalArgumentException("glTF: external buffer '$uri' not imported — import the .bin file as an asset first")
+        }
+        val bufferViews = root["bufferViews"].asList()
+        val accessors = root["accessors"].asList()
+        fun compSize(comp: Int) = when (comp) { 5126 -> 4; 5125 -> 4; 5123 -> 2; 5122 -> 2; 5121 -> 1; 5120 -> 1; else -> 4 }
+        fun compCount(type: String) = when (type) {
+            "SCALAR" -> 1; "VEC2" -> 2; "VEC3" -> 3; "VEC4" -> 4
+            "MAT2" -> 4; "MAT3" -> 9; "MAT4" -> 16; else -> 3
+        }
+        fun readRaw(idx: Int): Pair<FloatArray, Int> { // floats + componentType
+            val acc = accessors[idx].asMap()
+            val bvIdx = acc["bufferView"].asInt(-1)
+            if (bvIdx < 0) throw IllegalArgumentException("glTF: sparse accessors unsupported")
+            val bv = bufferViews[bvIdx].asMap()
+            val bytes = bufferBytes(bv["buffer"].asInt())
+            val comp = acc["componentType"].asInt(5126)
+            val comps = compCount(acc["type"].asString())
+            val count = acc["count"].asInt()
+            val base = bv["byteOffset"].asInt(0) + acc["byteOffset"].asInt(0)
+            val stride = bv["byteStride"].asInt(comps * compSize(comp))
+            val view = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val out = FloatArray(count * comps)
+            for (i in 0 until count) for (c in 0 until comps) {
+                val at = base + i * stride + c * compSize(comp)
+                out[i * comps + c] = when (comp) {
+                    5126 -> view.getFloat(at)
+                    5125 -> view.getInt(at).toLong().and(0xFFFFFFFFL).toFloat()
+                    5123 -> (view.getShort(at).toInt() and 0xFFFF).toFloat()
+                    5122 -> view.getShort(at).toInt().toFloat()
+                    5121 -> (view.get(at).toInt() and 0xFF).toFloat()
+                    5120 -> view.get(at).toInt().toFloat()
+                    else -> view.getFloat(at)
+                }
+            }
+            return out to comp
+        }
+        fun floats(idx: Int): FloatArray = readRaw(idx).first
+        fun weights(idx: Int): FloatArray {
+            val (raw, comp) = readRaw(idx)
+            val norm = when (comp) { 5121 -> 255f; 5123 -> 65535f; 5120 -> 127f; 5122 -> 32767f; else -> 1f }
+            return if (norm == 1f) raw else FloatArray(raw.size) { raw[it] / norm }
+        }
+        fun intsOf(idx: Int): IntArray {
+            val (raw, _) = readRaw(idx)
+            return IntArray(raw.size) { raw[it].toInt() }
+        }
+
+        val nodes = root["nodes"].asList()
+        val skins = root["skins"].asList()
+        if (skins.isEmpty()) throw IllegalArgumentException("glTF: asset has no skin — this mesh is not skinned")
+        // Pick the skin used by some node, else skin 0; use that node's mesh if present.
+        var skinIdx = 0; var meshIdx = 0
+        for ((i, nAny) in nodes.withIndex()) {
+            val n = nAny.asMap()
+            if (n.containsKey("skin")) { skinIdx = n["skin"].asInt(0); if (n.containsKey("mesh")) meshIdx = n["mesh"].asInt(0); break }
+            val _ = i
+        }
+        val skin = skins[skinIdx].asMap()
+        val jointNodes = skin["joints"].asList().map { it.asInt() }
+        if (jointNodes.isEmpty()) throw IllegalArgumentException("glTF: skin has no joints")
+        val invBindRaw = floats(skin["inverseBindMatrices"].asInt(0))
+        val inverseBind = jointNodes.indices.map { j -> invBindRaw.copyOfRange(j * 16, j * 16 + 16) }
+        val jointByNode = HashMap<Int, Int>()
+        jointNodes.forEachIndexed { ji, ni -> jointByNode[ni] = ji }
+        // Parent of each node (from children lists).
+        val nodeParent = IntArray(nodes.size) { -1 }
+        nodes.forEachIndexed { i, nAny -> nAny.asMap()["children"].asList().forEach { c -> if (c.asInt() in nodes.indices) nodeParent[c.asInt()] = i } }
+
+        fun nodeTRS(n: Map<String, Any?>): Triple<Vec3, FloatArray, Vec3> {
+            // Returns position, quaternion xyzw, scale.
+            val mAny = n["matrix"]
+            if (mAny != null) {
+                val m = mAny.asList().map { it.asFloat() }
+                if (m.size == 16) {
+                    val sx = sqrt(m[0]*m[0] + m[1]*m[1] + m[2]*m[2])
+                    val sy = sqrt(m[4]*m[4] + m[5]*m[5] + m[6]*m[6])
+                    val sz = sqrt(m[8]*m[8] + m[9]*m[9] + m[10]*m[10])
+                    val r = floatArrayOf(
+                        m[0]/(sx+1e-9f), m[1]/(sx+1e-9f), m[2]/(sx+1e-9f), 0f,
+                        m[4]/(sy+1e-9f), m[5]/(sy+1e-9f), m[6]/(sy+1e-9f), 0f,
+                        m[8]/(sz+1e-9f), m[9]/(sz+1e-9f), m[10]/(sz+1e-9f), 0f,
+                        0f, 0f, 0f, 1f)
+                    return Triple(Vec3(m[12], m[13], m[14]), matToQuat(r), Vec3(sx, sy, sz))
+                }
+            }
+            val t = n["translation"].asList().map { it.asFloat() }
+            val pos = if (t.size >= 3) Vec3(t[0], t[1], t[2]) else Vec3(0f, 0f, 0f)
+            val rot = n["rotation"].asList().map { it.asFloat() }
+            val quat = if (rot.size >= 4) floatArrayOf(rot[0], rot[1], rot[2], rot[3]) else floatArrayOf(0f, 0f, 0f, 1f)
+            val sc = n["scale"].asList().map { it.asFloat() }
+            val scl = if (sc.size >= 3) Vec3(sc[0], sc[1], sc[2]) else Vec3(1f, 1f, 1f)
+            return Triple(pos, quat, scl)
+        }
+
+        val parents = MutableList(jointNodes.size) { -1 }
+        val restPos = mutableListOf<Vec3>(); val restRot = mutableListOf<FloatArray>(); val restScale = mutableListOf<Vec3>()
+        val jointNames = mutableListOf<String>()
+        jointNodes.forEachIndexed { ji, ni ->
+            val n = nodes.getOrNull(ni)?.asMap() ?: throw IllegalArgumentException("glTF: skin joint node $ni missing")
+            val (p, q, s) = nodeTRS(n)
+            restPos.add(p); restRot.add(q); restScale.add(s)
+            jointNames.add(n["name"].asString().ifEmpty { "joint$ji" })
+            var par = nodeParent[ni]
+            var guard = 0
+            while (par >= 0 && guard++ < 256) {
+                jointByNode[par]?.let { parents[ji] = it; break }
+                par = nodeParent[par]
+            }
+        }
+
+        // Mesh primitive with JOINTS_0.
+        val meshes = root["meshes"].asList()
+        val prims = meshes.getOrNull(meshIdx)?.asMap()?.get("primitives").asList()
+        val prim = prims.firstOrNull { it.asMap()["attributes"].asMap().containsKey("JOINTS_0") }?.asMap()
+            ?: prims.firstOrNull()?.asMap()
+            ?: throw IllegalArgumentException("glTF: mesh has no primitives")
+        val attrs = prim["attributes"].asMap()
+        if (!attrs.containsKey("JOINTS_0")) throw IllegalArgumentException("glTF: mesh primitive has no JOINTS_0 attribute (not skinned)")
+        val positions = floats(attrs["POSITION"].asInt())
+        var normals = if (attrs.containsKey("NORMAL")) floats(attrs["NORMAL"].asInt()) else FloatArray(positions.size)
+        val indices = prim["indices"]?.let { intsOf(it.asInt()) }
+        if (!attrs.containsKey("NORMAL")) normals = computeNormals(positions, indices)
+        val uvs = if (attrs.containsKey("TEXCOORD_0")) floats(attrs["TEXCOORD_0"].asInt()) else FloatArray(positions.size / 3 * 2)
+        val jointIdx = intsOf(attrs["JOINTS_0"].asInt())
+        val jointW = if (attrs.containsKey("WEIGHTS_0")) weights(attrs["WEIGHTS_0"].asInt()) else FloatArray(jointIdx.size) { i -> if (i % 4 == 0) 1f else 0f }
+        val mesh = MeshData(positions, normals, uvs, indices, jointIdx, jointW)
+
+        // Animations.
+        val clips = mutableListOf<AnimationClipData>()
+        for ((ci, animAny) in root["animations"].asList().withIndex()) {
+            val anim = animAny.asMap()
+            val samplers = anim["samplers"].asList()
+            fun samplerData(si: Int): Triple<FloatArray, FloatArray, Boolean> {
+                val smp = samplers.getOrNull(si)?.asMap() ?: throw IllegalArgumentException("glTF: bad sampler index")
+                val times = floats(smp["input"].asInt())
+                val values = floats(smp["output"].asInt())
+                val step = smp["interpolation"].asString("LINEAR") == "STEP"
+                return Triple(times, values, step)
+            }
+            val channels = mutableListOf<AnimChannelData>()
+            var duration = 0f
+            for (chAny in anim["channels"].asList()) {
+                val ch = chAny.asMap()
+                val target = ch["target"].asMap()
+                val ji = jointByNode[target["node"].asInt(-1)] ?: continue
+                val path = target["path"].asString()
+                if (path != "translation" && path != "rotation" && path != "scale") continue
+                val (times, values, step) = samplerData(ch["sampler"].asInt())
+                if (times.isEmpty() || values.isEmpty()) continue
+                duration = maxOf(duration, times.max())
+                channels.add(AnimChannelData(ji, path, times, values, step))
+            }
+            val name = anim["name"].asString().ifEmpty { "clip$ci" }
+            clips.add(AnimationClipData(name, duration, channels))
+        }
+        return SkeletalData(mesh, jointNames, inverseBind, parents, restPos, restRot, restScale) to clips
+    }
+
+    private fun matToQuat(m: FloatArray): FloatArray {
+        // m is column-major rotation (indices 0,1,2 / 4,5,6 / 8,9,10).
+        val m00 = m[0]; val m01 = m[4]; val m02 = m[8]
+        val m10 = m[1]; val m11 = m[5]; val m12 = m[9]
+        val m20 = m[2]; val m21 = m[6]; val m22 = m[10]
+        val tr = m00 + m11 + m22
+        return when {
+            tr > 0f -> {
+                val s = sqrt(tr + 1f) * 2f
+                floatArrayOf((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25f * s)
+            }
+            m00 > m11 && m00 > m22 -> {
+                val s = sqrt(1f + m00 - m11 - m22) * 2f
+                floatArrayOf(0.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s)
+            }
+            m11 > m22 -> {
+                val s = sqrt(1f + m11 - m00 - m22) * 2f
+                floatArrayOf((m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m02 - m20) / s)
+            }
+            else -> {
+                val s = sqrt(1f + m22 - m00 - m11) * 2f
+                floatArrayOf((m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s)
+            }
+        }
+    }
+
+    private fun computeNormals(positions: FloatArray, indices: IntArray?): FloatArray {
+        val n = FloatArray(positions.size)
+        fun tri(a: Int, b: Int, c: Int) {
+            val ax = positions[a*3]; val ay = positions[a*3+1]; val az = positions[a*3+2]
+            val ux = positions[b*3]-ax; val uy = positions[b*3+1]-ay; val uz = positions[b*3+2]-az
+            val vx = positions[c*3]-ax; val vy = positions[c*3+1]-ay; val vz = positions[c*3+2]-az
+            val nx = uy*vz-uz*vy; val ny = uz*vx-ux*vz; val nz = ux*vy-uy*vx
+            for (vi in intArrayOf(a, b, c)) { n[vi*3] += nx; n[vi*3+1] += ny; n[vi*3+2] += nz }
+        }
+        if (indices != null) { var i = 0; while (i + 2 < indices.size) { tri(indices[i], indices[i+1], indices[i+2]); i += 3 } }
+        else { var i = 0; while (i + 2 < positions.size / 3) { tri(i, i+1, i+2); i += 3 } }
+        var i = 0
+        while (i < n.size) {
+            val l = sqrt(n[i]*n[i] + n[i+1]*n[i+1] + n[i+2]*n[i+2])
+            if (l > 1e-9f) { n[i] /= l; n[i+1] /= l; n[i+2] /= l } else n[i+1] = 1f
+            i += 3
+        }
+        return n
+    }
+
+    /** Resolve the skeletal bundle for an object: built-in rig or its CUSTOM mesh asset. */
+    fun resolveSkeletal(obj: GameObject, project: Project): Pair<SkeletalData, List<AnimationClipData>>? {
+        val sk = obj.skeletal ?: return null
+        if (sk.rig == "builtin") return testRig()
+        val asset = project.assets.firstOrNull { it.id == obj.mesh?.meshAssetId } ?: return null
+        val external: (String) -> ByteArray? = { name ->
+            project.assets.firstOrNull { it.name == name || it.name.endsWith("/" + name) }?.let { assetBytes(it) }
+        }
+        return if (asset.name.endsWith(".glb", true)) {
+            parseSkeletalGlb(assetBytes(asset) ?: throw IllegalArgumentException("GLB asset has no binary data"), external)
+        } else {
+            parseSkeletal(asset.text ?: throw IllegalArgumentException("glTF asset has no text"), external)
+        }
+    }
+
+    /**
+     * Built-in low-poly humanoid rig + looping walk clip, generated procedurally so
+     * skeletal animation works with zero imported assets. 13 joints, rigid segment boxes.
+     */
+    fun testRig(): Pair<SkeletalData, List<AnimationClipData>> {
+        val names = listOf("Hips", "Spine", "Chest", "Neck", "Head", "ShoulderL", "ElbowL", "ShoulderR", "ElbowR", "HipL", "KneeL", "HipR", "KneeR")
+        val parents = listOf(-1, 0, 1, 2, 3, 2, 5, 2, 7, 0, 9, 0, 11)
+        val ident = floatArrayOf(0f, 0f, 0f, 1f)
+        val restPos = listOf(
+            Vec3(0f, 1.02f, 0f), Vec3(0f, 0.14f, 0f), Vec3(0f, 0.18f, 0f), Vec3(0f, 0.24f, 0f), Vec3(0f, 0.12f, 0f),
+            Vec3(0.24f, 0.20f, 0f), Vec3(0.30f, 0f, 0f), Vec3(-0.24f, 0.20f, 0f), Vec3(-0.30f, 0f, 0f),
+            Vec3(0.12f, -0.06f, 0f), Vec3(0f, -0.46f, 0f), Vec3(-0.12f, -0.06f, 0f), Vec3(0f, -0.46f, 0f)
+        )
+        val restRot = List(13) { ident.copyOf() }
+        restRot[5] = quatAxisAngle(0f, 0f, 1f, -1.15f)   // left arm hangs down-out
+        restRot[7] = quatAxisAngle(0f, 0f, 1f, 1.15f)
+        restRot[6] = quatAxisAngle(0f, 0f, 1f, -0.15f)
+        restRot[8] = quatAxisAngle(0f, 0f, 1f, 0.15f)
+        restRot[2] = quatAxisAngle(1f, 0f, 0f, 0.06f)     // slight forward lean
+        val restScale = List(13) { Vec3(1f, 1f, 1f) }
+
+        // Rest world matrices (parents precede children in this list).
+        val world = MutableList(13) { Mat4.identity() }
+        for (j in 0..12) {
+            val local = Mat4.fromQuatTRS(restPos[j], restRot[j], restScale[j])
+            world[j] = if (parents[j] < 0) local else Mat4.multiply(world[parents[j]], local)
+        }
+        val jPos = world.map { Vec3(it[12], it[13], it[14]) }
+        val inverseBind = world.map { Mat4.invert(it) }
+
+        val pos = mutableListOf<Float>(); val nor = mutableListOf<Float>(); val uv = mutableListOf<Float>()
+        val idx = mutableListOf<Int>(); val jIdx = mutableListOf<Int>(); val jW = mutableListOf<Float>()
+
+        fun addBox(center: Vec3, size: Vec3, joint: Int) {
+            val hx = size.x / 2f; val hy = size.y / 2f; val hz = size.z / 2f
+            // 6 faces, 4 verts each: (corner offsets, normal)
+            val faces = listOf(
+                Triple(listOf(Triple(-hx, -hy, hz), Triple(hx, -hy, hz), Triple(hx, hy, hz), Triple(-hx, hy, hz)), Vec3(0f, 0f, 1f), true),
+                Triple(listOf(Triple(hx, -hy, -hz), Triple(-hx, -hy, -hz), Triple(-hx, hy, -hz), Triple(hx, hy, -hz)), Vec3(0f, 0f, -1f), true),
+                Triple(listOf(Triple(hx, -hy, hz), Triple(hx, -hy, -hz), Triple(hx, hy, -hz), Triple(hx, hy, hz)), Vec3(1f, 0f, 0f), true),
+                Triple(listOf(Triple(-hx, -hy, -hz), Triple(-hx, -hy, hz), Triple(-hx, hy, hz), Triple(-hx, hy, -hz)), Vec3(-1f, 0f, 0f), true),
+                Triple(listOf(Triple(-hx, hy, hz), Triple(hx, hy, hz), Triple(hx, hy, -hz), Triple(-hx, hy, -hz)), Vec3(0f, 1f, 0f), false),
+                Triple(listOf(Triple(-hx, -hy, -hz), Triple(hx, -hy, -hz), Triple(hx, -hy, hz), Triple(-hx, -hy, hz)), Vec3(0f, -1f, 0f), false)
+            )
+            for ((corners, nrm, _) in faces) {
+                val base = pos.size / 3
+                for ((cx, cy, cz) in corners) {
+                    pos.addAll(listOf(center.x + cx, center.y + cy, center.z + cz))
+                    nor.addAll(listOf(nrm.x, nrm.y, nrm.z)); uv.addAll(listOf(0f, 0f))
+                    jIdx.addAll(listOf(joint, 0, 0, 0)); jW.addAll(listOf(1f, 0f, 0f, 0f))
+                }
+                idx.addAll(listOf(base, base + 1, base + 2, base, base + 2, base + 3))
+            }
+        }
+
+        fun seg(a: Vec3, b: Vec3, w: Float, t: Float, joint: Int) {
+            // Oriented box from a to b (built from a mid + basis, via addBox-like local frame).
+            val mid = (a + b) * 0.5f
+            val dir = (b - a)
+            val len = dir.length().coerceAtLeast(1e-5f)
+            val d = dir.normalized()
+            var side = d.cross(Vec3(0f, 0f, 1f))
+            if (side.length() < 1e-4f) side = d.cross(Vec3(1f, 0f, 0f))
+            val s1 = side.normalized(); val s2 = d.cross(s1).normalized()
+            val base0 = pos.size / 3
+            val hl = len / 2f; val hw = w / 2f; val ht = t / 2f
+            fun corner(l: Float, u: Float, v: Float): List<Float> {
+                val p = mid + d * l + s1 * u + s2 * v
+                return listOf(p.x, p.y, p.z)
+            }
+            fun quad(c1: List<Float>, c2: List<Float>, c3: List<Float>, c4: List<Float>, nrm: Vec3) {
+                val base = pos.size / 3
+                for (c in listOf(c1, c2, c3, c4)) {
+                    pos.addAll(c); nor.addAll(listOf(nrm.x, nrm.y, nrm.z)); uv.addAll(listOf(0f, 0f))
+                    jIdx.addAll(listOf(joint, 0, 0, 0)); jW.addAll(listOf(1f, 0f, 0f, 0f))
+                }
+                idx.addAll(listOf(base, base + 1, base + 2, base, base + 2, base + 3))
+            }
+            quad(corner(-hl, -hw, ht), corner(hl, -hw, ht), corner(hl, hw, ht), corner(-hl, hw, ht), s2)
+            quad(corner(hl, -hw, -ht), corner(-hl, -hw, -ht), corner(-hl, hw, -ht), corner(hl, hw, -ht), -s2)
+            quad(corner(hl, -hw, ht), corner(hl, -hw, -ht), corner(hl, hw, -ht), corner(hl, hw, ht), d)
+            quad(corner(-hl, -hw, -ht), corner(-hl, -hw, ht), corner(-hl, hw, ht), corner(-hl, hw, -ht), -d)
+            quad(corner(-hl, hw, ht), corner(hl, hw, ht), corner(hl, hw, -ht), corner(-hl, hw, -ht), s1)
+            quad(corner(-hl, -hw, -ht), corner(hl, -hw, -ht), corner(hl, -hw, ht), corner(-hl, -hw, ht), -s1)
+            val _ = base0
+        }
+
+        seg(jPos[0] + Vec3(0f, -0.09f, 0f), jPos[0] + Vec3(0f, 0.11f, 0f), 0.36f, 0.24f, 0)          // pelvis
+        seg(jPos[1] + Vec3(0f, -0.06f, 0f), jPos[2] + Vec3(0f, 0.02f, 0f), 0.38f, 0.24f, 1)          // torso
+        seg(jPos[2] + Vec3(0f, -0.04f, 0f), jPos[3] + Vec3(0f, 0.04f, 0f), 0.46f, 0.26f, 2)          // chest
+        seg(jPos[3] + Vec3(0f, -0.02f, 0f), jPos[4] + Vec3(0f, 0.03f, 0f), 0.15f, 0.15f, 3)          // neck
+        seg(jPos[4] + Vec3(0f, -0.02f, 0f), jPos[4] + Vec3(0f, 0.28f, 0f), 0.27f, 0.27f, 4)          // head
+        seg(jPos[5], jPos[6], 0.13f, 0.13f, 5); seg(jPos[6], jPos[6] + (jPos[6] - jPos[5]), 0.11f, 0.11f, 6)   // arm L
+        seg(jPos[7], jPos[8], 0.13f, 0.13f, 7); seg(jPos[8], jPos[8] + (jPos[8] - jPos[7]), 0.11f, 0.11f, 8)   // arm R
+        seg(jPos[9], jPos[10], 0.17f, 0.18f, 9); seg(jPos[10], jPos[10] + Vec3(0f, -0.44f, 0f), 0.13f, 0.14f, 10) // leg L
+        seg(jPos[11], jPos[12], 0.17f, 0.18f, 11); seg(jPos[12], jPos[12] + Vec3(0f, -0.44f, 0f), 0.13f, 0.14f, 12) // leg R
+        val ankleL = jPos[10] + Vec3(0f, -0.44f, 0f); val ankleR = jPos[12] + Vec3(0f, -0.44f, 0f)
+        seg(ankleL + Vec3(0f, 0f, -0.04f), ankleL + Vec3(0f, 0f, 0.16f), 0.12f, 0.08f, 10)            // foot L
+        seg(ankleR + Vec3(0f, 0f, -0.04f), ankleR + Vec3(0f, 0f, 0.16f), 0.12f, 0.08f, 12)            // foot R
+
+        val mesh = MeshData(pos.toFloatArray(), nor.toFloatArray(), uv.toFloatArray(), idx.toIntArray(), jIdx.toIntArray(), jW.toFloatArray())
+        val data = SkeletalData(mesh, names, inverseBind, parents, restPos, restRot, restScale)
+
+        // Walk cycle: 0.8s loop, keys every 0.1s.
+        val duration = 0.8f
+        val times = FloatArray(9) { it * 0.1f }
+        fun rotChannel(joint: Int, fn: (Float) -> FloatArray): AnimChannelData {
+            val vals = FloatArray(9 * 4)
+            for (i in 0..8) { val q = fn(times[i] / duration * 2f * PI.toFloat()); vals.set(i * 4, q[0]); vals[i * 4 + 1] = q[1]; vals[i * 4 + 2] = q[2]; vals[i * 4 + 3] = q[3] }
+            return AnimChannelData(joint, "rotation", times.copyOf(), vals, false)
+        }
+        fun qx(a: Float) = quatAxisAngle(1f, 0f, 0f, a)
+        fun qy(a: Float) = quatAxisAngle(0f, 1f, 0f, a)
+        val shL = restRot[5]; val shR = restRot[7]
+        val channels = listOf(
+            rotChannel(9) { ph -> qx(-sin(ph) * 0.55f) },
+            rotChannel(11) { ph -> qx(-sin(ph + PI.toFloat()) * 0.55f) },
+            rotChannel(10) { ph -> qx(maxOf(0f, sin(ph - 2.0f)) * 0.85f) },
+            rotChannel(12) { ph -> qx(maxOf(0f, sin(ph + PI.toFloat() - 2.0f)) * 0.85f) },
+            rotChannel(5) { ph -> quatMul(qx(sin(ph + PI.toFloat()) * 0.4f), shL) },
+            rotChannel(7) { ph -> quatMul(qx(sin(ph) * 0.4f), shR) },
+            rotChannel(0) { ph -> qy(sin(ph) * 0.07f) },
+            rotChannel(2) { ph -> quatMul(qy(-sin(ph) * 0.09f), restRot[2]) }
+        )
+        val bobVals = FloatArray(9 * 3)
+        for (i in 0..8) {
+            val ph = times[i] / duration * 2f * PI.toFloat()
+            bobVals[i * 3] = 0f; bobVals[i * 3 + 1] = 1.02f + (sin(2f * ph) * 0.5f + 0.5f) * 0.045f - 0.02f; bobVals[i * 3 + 2] = 0f
+        }
+        val allChannels = channels + AnimChannelData(0, "translation", times.copyOf(), bobVals, false)
+        return data to listOf(AnimationClipData("Walk", duration, allChannels))
+    }
 }
+

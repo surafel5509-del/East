@@ -30,6 +30,12 @@ Command line: `./gradlew :app:assembleDebug` (generate the wrapper once with
 - **Character controller** component (axis move + grounded jump), **distance joints** (Inspector → Joints, position-projected in the solver), **spotlights** with cone falloff, **sky env reflections**, **LOD mesh swapping**, **custom GLSL materials** (bad GLSL falls back to PBR + console error), **GLB import** + external `.bin` resolution, sprite-sheet frames + walk-cycle legs.
 - Build panel can export `player_project.json` for the standalone player APK.
 
+## What's new in v0.3
+- **Skeletal animation**: glTF skins + animation clips (translation/rotation/scale, LINEAR/STEP, quaternion slerp) parsed and GPU-skinned (up to 64 joints, skinned shadow pass). Inspector → *Skeletal Animation* picks clips from your model. No asset handy? **Built-in procedural rig** (13-joint humanoid with a looping walk cycle) — Add → *Rigged Walker*, or +Component → Skeletal on any object. The 3D template includes a walker demo.
+- **Lua Storage API**: persistent key/value pairs (`Storage.Set/Get/GetOr/Has/Delete/Keys`) saved to app-private storage on Play stop and reloaded on Play start — high scores and save data survive restarts in both editor and player.
+- **Tile sheets**: assign a sheet texture to a Tilemap and set Sheet tile px — painted values slice the image left→right, top→bottom.
+- **Mesh Info** button in Assets: vertex/triangle counts plus skin/clip summary for imported models.
+
 ## What works today (v0.1)
 
 The editor (landscape, touch-first):

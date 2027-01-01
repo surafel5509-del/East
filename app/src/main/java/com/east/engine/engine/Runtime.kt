@@ -2,6 +2,11 @@ package com.east.engine.engine
 
 import com.east.engine.audio.AudioEngine
 import com.east.engine.lua.LuaRuntime
+import com.east.engine.lua.StorageStore
+import com.east.engine.lua.eastLoadStorage
+import com.east.engine.lua.eastSaveStorage
+import com.east.engine.render.MeshFactory
+import java.io.File
 import com.east.engine.math.Vec3
 import com.east.engine.model.GameObject
 import com.east.engine.model.Project
@@ -50,8 +55,12 @@ class Runtime(
     val project: Project,
     val audio: AudioEngine = AudioEngine(),
     val onLog: (level: String, msg: String) -> Unit = { _, _ -> },
-    val onSceneLoad: (String) -> Unit = {}
+    val onSceneLoad: (String) -> Unit = {},
+    val storageFile: File? = null
 ) {
+    /** Lua Storage backing store (mirrors the bridge map to [storageFile]). */
+    val storage: StorageStore = StorageStore()
+    private val skeletalDurations = HashMap<String, Float>()
     var playing = false; var paused = false
     var time = 0f
     var axisH = 0f; var axisV = 0f
@@ -89,6 +98,27 @@ class Runtime(
         is2DSceneOverride = detect2D()
         snapshot = scene.objects.map { objectFromMap(objectToMap(it)) }
         physics = PhysicsWorld(scene, scene.settings.gravity)
+        // Persistent storage: load file -> bridge map before any script runs.
+        if (storageFile != null) {
+            val loaded = eastLoadStorage(storageFile)
+            storage.map.clear(); storage.map.putAll(loaded.map)
+        }
+        // Resolve skeletal clip durations (also surfaces import errors early).
+        skeletalDurations.clear()
+        for (o in scene.objects) {
+            val sk = o.skeletal ?: continue
+            try {
+                val bundle = MeshFactory.resolveSkeletal(o, project)
+                if (bundle == null) { onLog("error", "[${o.name}] Skeletal: no skinned mesh asset (set Mesh to a .glb/.gltf with a skin, or use the built-in rig)"); continue }
+                val clip = bundle.second.firstOrNull { it.name == sk.clip } ?: bundle.second.firstOrNull()
+                if (clip == null) { onLog("error", "[${o.name}] Skeletal: asset has no animation clips"); continue }
+                if (sk.clip.isEmpty()) sk.clip = clip.name
+                skeletalDurations[o.id] = clip.duration
+                sk.time = 0f
+            } catch (e: Exception) {
+                onLog("error", "[${o.name}] Skeletal import failed: ${e.message}")
+            }
+        }
         luaStates.clear(); vsEngines.clear(); particlePools.clear(); navIndex.clear(); animBase.clear(); animBaseScale.clear()
         startedLua = false
         time = 0f; paused = false; playing = true
@@ -126,6 +156,8 @@ class Runtime(
     fun stop(restore: Boolean = true) {
         if (!playing) return
         playing = false
+        eastSaveStorage(storageFile, storage)
+        skeletalDurations.clear()
         luaStates.values.forEach { it.close() }
         luaStates.clear(); vsEngines.clear()
         audio.stopAll()
@@ -153,6 +185,7 @@ class Runtime(
 
         // 2b) Built-in character controllers (axis movement + grounded jump).
         stepCharacter(dt, twoD)
+        stepSkeletal(dt)
 
         // 3) Lua Update per scripted object.
         for (o in sc.objects.toList()) {
@@ -305,6 +338,25 @@ class Runtime(
                 if (twoD) o.transform.position.x += axisH * ch.speed * dt
                 else { o.transform.position.x += axisH * ch.speed * dt; o.transform.position.z += -axisV * ch.speed * dt }
             }
+        }
+    }
+
+
+    /** Advance skeletal animation playheads (loop wrap or clamp at clip end). */
+    private fun stepSkeletal(dt: Float) {
+        for (o in scene.objects) {
+            val sk = o.skeletal ?: continue
+            if (!sk.playing || !o.active) continue
+            sk.time += dt * sk.speed
+            val dur = skeletalDurations[o.id] ?: 0f
+            if (dur > 0f) {
+                if (sk.loop) {
+                    sk.time %= dur
+                } else if (sk.time > dur) {
+                    sk.time = dur
+                }
+            }
+            if (sk.time < 0f) sk.time = 0f
         }
     }
 

@@ -163,7 +163,7 @@ class MainActivity : AppCompatActivity() {
         lastJson = project.toJson()
         mode2D = detect2D(project.active)
 
-        runtime = Runtime(project, audio, onLog = { level, msg -> log(level, msg) }, onSceneLoad = { name -> runOnUiThread { switchSceneByName(name) } })
+        runtime = Runtime(project, audio, onLog = { level, msg -> log(level, msg) }, onSceneLoad = { name -> runOnUiThread { switchSceneByName(name) } }, storageFile = java.io.File(filesDir, "east_storage.json"))
         runtime.cameraPos = { glRenderer.cameraEye() }
         runtime.is2DScene = { mode2D }
 
@@ -637,7 +637,7 @@ class MainActivity : AppCompatActivity() {
             project = Project.fromJson(json)
             lastJson = project.toJson()
             if (selectedId != null && project.active.find(selectedId!!) == null) selectedId = null
-            runtime = Runtime(project, audio, onLog = { l, m -> log(l, m) }, onSceneLoad = { n -> runOnUiThread { switchSceneByName(n) } })
+            runtime = Runtime(project, audio, onLog = { l, m -> log(l, m) }, onSceneLoad = { n -> runOnUiThread { switchSceneByName(n) } }, storageFile = java.io.File(filesDir, "east_storage.json"))
             runtime.cameraPos = { glRenderer.cameraEye() }; runtime.is2DScene = { mode2D }
             GlRenderer.poolsProvider = { runtime.particlePools }
             mode2D = detect2D(project.active)
@@ -665,7 +665,7 @@ class MainActivity : AppCompatActivity() {
         project = p
         lastJson = p.toJson()
         selectedId = null
-        runtime = Runtime(project, audio, onLog = { l, m -> log(l, m) }, onSceneLoad = { n -> runOnUiThread { switchSceneByName(n) } })
+        runtime = Runtime(project, audio, onLog = { l, m -> log(l, m) }, onSceneLoad = { n -> runOnUiThread { switchSceneByName(n) } }, storageFile = java.io.File(filesDir, "east_storage.json"))
         runtime.cameraPos = { glRenderer.cameraEye() }; runtime.is2DScene = { mode2D }
         GlRenderer.poolsProvider = { runtime.particlePools }
         mode2D = detect2D(p.active)
@@ -706,7 +706,7 @@ class MainActivity : AppCompatActivity() {
             "Empty Object", "3D Box", "3D Sphere", "3D Capsule", "3D Cylinder", "3D Cone", "3D Plane (Ground)",
             "Sprite 2D", "Tilemap", "Directional Light", "Point Light", "Camera", "Particles FX",
             "UI Label", "UI Button", "Audio Source", "Nav Patrol Bot",
-            "Terrain (sculptable)", "Spot Light", "Character Bot"
+            "Terrain (sculptable)", "Spot Light", "Character Bot", "Rigged Walker"
         )
         items.forEach { popup.menu.add(it) }
         popup.setOnMenuItemClickListener { item ->
@@ -739,6 +739,8 @@ class MainActivity : AppCompatActivity() {
                     mesh = MeshDef(MeshShape.CAPSULE, defaultMaterial("#35c48d")),
                     physics = defaultPhysics { collider = ColliderType.CAPSULE; size = Vec3(0.35f, 0.8f, 0.35f) },
                     character = CharacterDef(speed = 5f, jumpPower = 9f))
+                "Rigged Walker" -> GameObject(name = "Walker", transform = TransformDef(base.copyMutable().apply { y = 0f }),
+                    skeletal = SkeletalDef(rig = "builtin", clip = "Walk"))
                 else -> GameObject(name = "Object", transform = TransformDef(base))
             }
             if (item.title == "Sprite 2D" || item.title == "Tilemap") showMode(true)
@@ -808,7 +810,7 @@ class MainActivity : AppCompatActivity() {
         if (runtime.playing) runtime.stop(restore = false)
         project.activeScene = index.coerceIn(0, project.scenes.size - 1)
         selectedId = null
-        runtime = Runtime(project, audio, onLog = { l, m -> log(l, m) }, onSceneLoad = { n -> runOnUiThread { switchSceneByName(n) } })
+        runtime = Runtime(project, audio, onLog = { l, m -> log(l, m) }, onSceneLoad = { n -> runOnUiThread { switchSceneByName(n) } }, storageFile = java.io.File(filesDir, "east_storage.json"))
         runtime.cameraPos = { glRenderer.cameraEye() }; runtime.is2DScene = { mode2D }
         GlRenderer.poolsProvider = { runtime.particlePools }
         mode2D = detect2D(project.active)
@@ -1037,6 +1039,32 @@ class MainActivity : AppCompatActivity() {
         buildBox.addView(r)
     }
 
+    private fun meshStats(a: AssetDef): String {
+        val bytes = a.dataUrl?.let { url ->
+            try { Base64.decode(url.substringAfter(","), Base64.DEFAULT) } catch (e: Exception) { null }
+        }
+        val text = a.text
+        val byName: (String) -> ByteArray? = { name ->
+            project.assets.firstOrNull { it.name == name || it.name.endsWith("/" + name) }
+                ?.dataUrl?.let { u -> try { Base64.decode(u.substringAfter(","), Base64.DEFAULT) } catch (e: Exception) { null } }
+                ?: project.assets.firstOrNull { it.name == name || it.name.endsWith("/" + name) }?.text?.toByteArray()
+        }
+        return try {
+            val mesh = when {
+                a.name.endsWith(".glb", true) -> com.east.engine.render.MeshFactory.parseGlb(bytes ?: throw IllegalArgumentException("no binary data"), byName)
+                a.name.endsWith(".obj", true) -> com.east.engine.render.MeshFactory.parseObj(text ?: throw IllegalArgumentException("no text data"))
+                else -> com.east.engine.render.MeshFactory.parseGltf(text ?: throw IllegalArgumentException("no text data"), byName)
+            }
+            val tris = if (mesh.indices != null) mesh.indices.size / 3 else mesh.vertexCount / 3
+            val sk = try {
+                val bundle = if (a.name.endsWith(".glb", true)) com.east.engine.render.MeshFactory.parseSkeletalGlb(bytes!!, byName)
+                    else com.east.engine.render.MeshFactory.parseSkeletal(text!!, byName)
+                " · SKINNED: ${bundle.first.jointCount} joints, clips [${bundle.second.joinToString(", ") { it.name }}]"
+            } catch (e: Exception) { "" }
+            "${a.name}: ${mesh.vertexCount} verts, $tris tris$sk"
+        } catch (e: Exception) { "${a.name}: parse failed — ${e.message}" }
+    }
+
     private fun refreshAssets() {
         assetsBox.removeAllViews()
         fun btnRow(vararg defs: Pair<String, () -> Unit>) {
@@ -1060,6 +1088,7 @@ class MainActivity : AppCompatActivity() {
                 if (sel == null || a.text == null) log("error", "Select an object (asset needs text content)")
                 else { beforeChange(); if (sel.script == null) sel.script = ScriptDef(); sel.script!!.source = a.text!!; recordChange(force = true); refreshAll(); log("ok", "Script '${a.name}' attached to ${sel.name}") }
             })
+            if (a.kind == "mesh") r.addView(mkBtn("Info") { log("info", meshStats(a)) })
             r.addView(mkBtn("Del") { project.assets.remove(a); recordChange(force = true); refreshAssets() })
             assetsBox.addView(r)
         }

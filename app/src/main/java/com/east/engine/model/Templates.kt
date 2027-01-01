@@ -67,6 +67,9 @@ object Templates {
             physics = phys { size = Vec3(0.35f, 0.35f, 0.35f) })
         s.objects.addAll(listOf(chainA, chainB))
         s.joints.add(JointDef(aId = chainA.id, bId = chainB.id, restLength = -1f, stiffness = 0.9f))
+        // Skeletal animation demo: built-in rig walking in place.
+        s.objects.add(GameObject(name = "Walker", transform = TransformDef(Vec3(-2f, 0f, 3f), Vec3(0f, 25f, 0f), Vec3(1f, 1f, 1f)),
+            skeletal = SkeletalDef(rig = "builtin", clip = "Walk")))
         return s
     }
 

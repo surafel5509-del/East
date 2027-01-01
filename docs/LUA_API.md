@@ -96,3 +96,15 @@ function OnCollisionEnter(otherName) print("Collision with " .. otherName) end
 Load errors are reported in the Console when you press Play or **Check syntax**
 in the Inspector. A runtime error in `Update` disables that object's script
 and logs the Lua error — other objects keep running.
+
+
+## Storage (persistence)
+Key/value strings persisted to app-private storage (loaded at Play start, saved at Play stop):
+```lua
+Storage.Set("best", "1230")          -- value stored as string
+local best = Storage.GetOr("best", "0")
+if Storage.Has("best") then ... end
+Storage.Delete("best")
+for _, k in ipairs(Storage.Keys()) do print(k) end
+```
+`Storage.Get` returns `nil` when the key is absent.

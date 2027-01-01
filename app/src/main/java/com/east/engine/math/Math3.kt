@@ -95,6 +95,52 @@ object Mat4 {
         return m
     }
 
+    /** General 4x4 inverse (Gauss-Jordan). Returns identity for singular matrices. */
+    fun invert(m: FloatArray): FloatArray {
+        val a = Array(4) { r -> FloatArray(8) { c -> if (c < 4) m[c * 4 + r] else if (c - 4 == r) 1f else 0f } }
+        for (col in 0..3) {
+            var piv = col
+            for (r in col + 1..3) if (abs(a[r][col]) > abs(a[piv][col])) piv = r
+            if (abs(a[piv][col]) < 1e-12f) return identity()
+            if (piv != col) { val tmp = a[col]; a[col] = a[piv]; a[piv] = tmp }
+            val d = a[col][col]
+            for (c in 0..7) a[col][c] /= d
+            for (r in 0..3) {
+                if (r == col) continue
+                val f = a[r][col]
+                if (f != 0f) for (c in 0..7) a[r][c] -= f * a[col][c]
+            }
+        }
+        val o = FloatArray(16)
+        for (r in 0..3) for (c in 0..3) o[c * 4 + r] = a[r][c + 4]
+        return o
+    }
+
+    /** Quaternion (x,y,z,w) to rotation matrix, column-major. */
+    fun quatToMat(q: FloatArray): FloatArray {
+        val len = sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3])
+        val x = if (len > 1e-9f) q[0]/len else 0f; val y = if (len > 1e-9f) q[1]/len else 0f
+        val z = if (len > 1e-9f) q[2]/len else 0f; val w = if (len > 1e-9f) q[3]/len else 0f
+        val xx = x*x; val yy = y*y; val zz = z*z; val xy = x*y; val xz = x*z; val yz = y*z; val wx = w*x; val wy = w*y; val wz = w*z
+        return floatArrayOf(
+            1f-2f*(yy+zz), 2f*(xy+wz), 2f*(xz-wy), 0f,
+            2f*(xy-wz), 1f-2f*(xx+zz), 2f*(yz+wx), 0f,
+            2f*(xz+wy), 2f*(yz-wx), 1f-2f*(xx+yy), 0f,
+            0f, 0f, 0f, 1f
+        )
+    }
+
+    /** T * R(quat) * S — the glTF node transform composition. */
+    fun fromQuatTRS(p: Vec3, q: FloatArray, s: Vec3): FloatArray {
+        val r = quatToMat(q)
+        val o = FloatArray(16)
+        o[0]=r[0]*s.x; o[1]=r[1]*s.x; o[2]=r[2]*s.x; o[3]=0f
+        o[4]=r[4]*s.y; o[5]=r[5]*s.y; o[6]=r[6]*s.y; o[7]=0f
+        o[8]=r[8]*s.z; o[9]=r[9]*s.z; o[10]=r[10]*s.z; o[11]=0f
+        o[12]=p.x; o[13]=p.y; o[14]=p.z; o[15]=1f
+        return o
+    }
+
     fun transformPoint(m: FloatArray, p: Vec3): Vec3 {
         val w = (m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]).let { if (abs(it) < 1e-9f) 1f else it }
         return Vec3(
@@ -103,6 +149,38 @@ object Mat4 {
             (m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]) / w
         )
     }
+}
+
+/** Quaternion helpers (x,y,z,w) used by skeletal animation. */
+fun quatAxisAngle(x: Float, y: Float, z: Float, rad: Float): FloatArray {
+    val h = rad * 0.5f; val s = sin(h)
+    return floatArrayOf(x * s, y * s, z * s, cos(h))
+}
+
+/** Hamilton product a*b (applies b first, then a). */
+fun quatMul(a: FloatArray, b: FloatArray): FloatArray {
+    val ax = a[0]; val ay = a[1]; val az = a[2]; val aw = a[3]
+    val bx = b[0]; val by = b[1]; val bz = b[2]; val bw = b[3]
+    return floatArrayOf(
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz
+    )
+}
+
+fun quatSlerp(a: FloatArray, b: FloatArray, t: Float): FloatArray {
+    var dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    var bb = b
+    if (dot < 0f) { dot = -dot; bb = floatArrayOf(-b[0], -b[1], -b[2], -b[3]) }
+    if (dot > 0.9995f) {
+        val o = FloatArray(4) { a[it] + t * (bb[it] - a[it]) }
+        val l = sqrt(o[0]*o[0] + o[1]*o[1] + o[2]*o[2] + o[3]*o[3])
+        return if (l > 1e-9f) FloatArray(4) { o[it] / l } else a.copyOf()
+    }
+    val theta = acos(dot.coerceIn(-1f, 1f)); val st = sin(theta)
+    val wa = sin((1f - t) * theta) / st; val wb = sin(t * theta) / st
+    return floatArrayOf(a[0]*wa + bb[0]*wb, a[1]*wa + bb[1]*wb, a[2]*wa + bb[2]*wb, a[3]*wa + bb[3]*wb)
 }
 
 data class Ray(val origin: Vec3, val dir: Vec3)

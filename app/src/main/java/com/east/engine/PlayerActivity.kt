@@ -55,6 +55,7 @@ class PlayerActivity : AppCompatActivity() {
         twoD = project.active.objects.any { it.tilemap != null || it.sprite != null }
 
         runtime = Runtime(project, audio, onLog = { level, msg -> if (level == "error") android.util.Log.e("EAST", msg) },
+            storageFile = java.io.File(filesDir, "east_storage.json"),
             onSceneLoad = { name ->
                 val idx = project.scenes.indexOfFirst { it.name == name }
                 if (idx >= 0) {
@@ -62,6 +63,7 @@ class PlayerActivity : AppCompatActivity() {
                         if (runtime.playing) runtime.stop(restore = false)
                         project.activeScene = idx
                         runtime = Runtime(project, audio, onLog = { l, m -> if (l == "error") android.util.Log.e("EAST", m) },
+                            storageFile = java.io.File(filesDir, "east_storage.json"),
                             onSceneLoad = { /* nested scene loads handled by new runtime loop reads */ })
                         runtime.cameraPos = { glRenderer.cameraEye() }
                         runtime.is2DSceneOverride = twoD

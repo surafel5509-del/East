@@ -1,5 +1,10 @@
 # EAST Roadmap (honest status)
 
+## Done in v0.3
+- Skeletal animation: glTF skin/clip import, GPU skinning (≤64 joints), skinned shadows, AnimationDef inspector, built-in procedural walk rig.
+- Lua Storage persistence API (bridge map + app-private JSON file, auto load/save with Play lifecycle).
+- Tilemap tile-sheet slicing (texture + tilePx). Assets mesh Info (verts/tris/skins/clips).
+
 ## Done in v0.2
 - Sculptable terrain (heightfield mesh + collision, sculpt tools, flatten/random hills).
 - Visual scripting: node-graph editor (Nodes tab, ~30 nodes) + runtime executor wired into the play loop.
@@ -21,8 +26,8 @@
 - Project templates (3D sandbox, 2D platformer), `.east.json` export/import,
   standalone Player activity, CI-built APK.
 
-## Next (v0.3 — not shipped yet)
-- Skeletal animation playback (glTF skinning) + editor posing.
+## Next (v0.4 — not shipped yet)
+- Skeletal editor posing/blending and animation state machines; CUBICSPLINE tangents.
 - GPU particle instancing, texture compression (KTX2), more shadow-casting lights.
 - Lua persistence API (save/load player progress), tile-sheet import.
 - FBX→glTF conversion path, mesh preview in Assets.

@@ -55,6 +55,11 @@ class GlRenderer(
     private var lastFrameMs = System.currentTimeMillis()
 
     private var progMain = 0; private var progDepth = 0; private var progLine = 0; private var progPoints = 0; private var progSky = 0; private var progUnlit = 0
+    private var progSkin = 0; private var progDepthSkin = 0
+    private val boneLocs = IntArray(MAX_BONES) { -1 }
+    private val boneLocsDepth = IntArray(MAX_BONES) { -1 }
+    private val skeletalCache = HashMap<String, Triple<SkeletalData, List<AnimationClipData>, AnimationPlayer>>()
+    private val skeletalFailed = HashSet<String>()
     private var shadowFbo = 0; private var shadowTex = 0; private var shadowSize = 0
     private val meshCache = HashMap<String, IntArray>() // vao,vboP,vboN,vboU,ebo,count
     private val meshRadius = HashMap<String, Float>()
@@ -75,6 +80,10 @@ class GlRenderer(
         progPoints = compileProgram(VERT_POINTS, FRAG_COLOR)
         progSky = compileProgram(VERT_SKY, FRAG_SKY)
         progUnlit = compileProgram(VERT_MAIN, FRAG_UNLIT)
+        progSkin = compileProgram(VERT_SKIN, FRAG_MAIN)
+        progDepthSkin = compileProgram(VERT_SKIN_DEPTH, FRAG_DEPTH)
+        if (progSkin != 0) for (i in 0 until MAX_BONES) boneLocs[i] = GLES30.glGetUniformLocation(progSkin, "uBones[$i]")
+        if (progDepthSkin != 0) for (i in 0 until MAX_BONES) boneLocsDepth[i] = GLES30.glGetUniformLocation(progDepthSkin, "uBones[$i]")
         if (now == 0L) timeSec = 0f
     }
 
@@ -166,7 +175,7 @@ class GlRenderer(
     private fun set1i(prog: Int, name: String, v: Int) { val l = uni(prog, name); if (l >= 0) GLES30.glUniform1i(l, v) }
 
     private fun uploadMesh(key: String, data: MeshData) {
-        val ids = IntArray(6)
+        val ids = IntArray(8)
         GLES30.glGenVertexArrays(1, ids, 0)
         GLES30.glBindVertexArray(ids[0])
         fun vbo(dataArr: FloatArray): Int {
@@ -191,6 +200,15 @@ class GlRenderer(
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, bufId)
             GLES30.glEnableVertexAttribArray(loc)
             GLES30.glVertexAttribPointer(loc, 3, GLES30.GL_FLOAT, false, 0, 0)
+        }
+        // Skinning attributes: location 3 joints (vec4 float), 4 weights (vec4 float).
+        if (data.isSkinned) {
+            val jf = FloatArray(data.jointIndices!!.size) { data.jointIndices[it].toFloat() }
+            ids[6] = vbo(jf); ids[7] = vbo(data.jointWeights!!)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, ids[6]); GLES30.glEnableVertexAttribArray(3)
+            GLES30.glVertexAttribPointer(3, 4, GLES30.GL_FLOAT, false, 0, 0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, ids[7]); GLES30.glEnableVertexAttribArray(4)
+            GLES30.glVertexAttribPointer(4, 4, GLES30.GL_FLOAT, false, 0, 0)
         }
         GLES30.glBindVertexArray(0)
         meshCache[key] = ids
@@ -255,7 +273,9 @@ class GlRenderer(
                 meshCache.remove(oldKey)?.let { ids ->
                     GLES30.glDeleteVertexArrays(1, ids, 0)
                     GLES30.glDeleteBuffers(3, intArrayOf(ids[1], ids[2], ids[3],), 0)
-                    if (ids[4] != 0) GLES30.glDeleteBuffers(1, intArrayOf(ids[4]), 0)
+                    if (ids.size > 4 && ids[4] != 0) GLES30.glDeleteBuffers(1, intArrayOf(ids[4]), 0)
+                    if (ids.size > 6 && ids[6] != 0) GLES30.glDeleteBuffers(1, intArrayOf(ids[6]), 0)
+                    if (ids.size > 7 && ids[7] != 0) GLES30.glDeleteBuffers(1, intArrayOf(ids[7]), 0)
                 }
                 meshRadius.remove(oldKey)
             }
@@ -265,6 +285,40 @@ class GlRenderer(
             uploadMesh(key, MeshFactory.terrainMesh(tm.width, tm.height, tm.cellSize, tm.heights))
         }
         return key
+    }
+
+    private fun skeletalBundle(obj: GameObject, project: Project): Triple<SkeletalData, List<AnimationClipData>, AnimationPlayer>? {
+        skeletalCache[obj.id]?.let { return it }
+        if (skeletalFailed.contains(obj.id)) return null
+        return try {
+            val bundle = MeshFactory.resolveSkeletal(obj, project)
+            if (bundle == null || bundle.first.jointCount == 0 || bundle.first.jointCount > MAX_BONES) {
+                if (bundle != null && bundle.first.jointCount > MAX_BONES) onError("Skeletal: ${obj.name} has ${bundle.first.jointCount} joints (max $MAX_BONES supported)")
+                skeletalFailed.add(obj.id); null
+            } else {
+                val entry = Triple(bundle.first, bundle.second, AnimationPlayer(bundle.first))
+                skeletalCache[obj.id] = entry
+                entry
+            }
+        } catch (e: Exception) {
+            if (skeletalFailed.add(obj.id)) onError("Skeletal ${obj.name}: ${e.message}")
+            null
+        }
+    }
+
+    private fun skinMeshKey(obj: GameObject, data: SkeletalData): String {
+        val sk = obj.skeletal!!
+        val key = "skin:" + (sk.rig.ifEmpty { obj.mesh?.meshAssetId ?: "none" }) + ":" + data.jointCount
+        if (!meshCache.containsKey(key)) uploadMesh(key, data.mesh)
+        return key
+    }
+
+    private fun uploadBones(prog: Int, mats: List<FloatArray>, locs: IntArray) {
+        val n = minOf(MAX_BONES, mats.size)
+        for (i in 0 until n) {
+            val loc = locs[i]
+            if (loc >= 0) GLES30.glUniformMatrix4fv(loc, 1, false, mats[i], 0)
+        }
     }
 
     private fun customProgram(source: String): Int {
@@ -419,15 +473,27 @@ class GlRenderer(
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
             GLES30.glUseProgram(progDepth)
             for (o in scene.objects) {
-                if (!o.active || o.mesh == null) continue
-                val (key, _) = meshFor(o, project)
+                if (!o.active) continue
+                if (o.mesh == null && o.skeletal == null) continue
+                val bundle = if (o.skeletal != null) skeletalBundle(o, project) else null
+                val key: String = if (bundle != null) skinMeshKey(o, bundle.first) else meshFor(o, project).first
                 val ids = meshCache[key] ?: continue
                 val w = scene.worldOf(o)
                 val model = Mat4.fromTRS(w.position, w.rotation, w.scale)
                 val mvp = Mat4.multiply(lightVP, model)
-                setMat(progDepth, "uMVP", mvp)
+                if (bundle != null && progDepthSkin != 0) {
+                    GLES30.glUseProgram(progDepthSkin)
+                    setMat(progDepthSkin, "uMVP", mvp)
+                    val sk = o.skeletal!!
+                    val clip = bundle.second.firstOrNull { it.name == sk.clip } ?: bundle.second.firstOrNull()
+                    uploadBones(progDepthSkin, bundle.third.sample(clip, sk.time), boneLocsDepth)
+                } else {
+                    GLES30.glUseProgram(progDepth)
+                    setMat(progDepth, "uMVP", mvp)
+                }
                 drawMeshArrays(ids)
             }
+            GLES30.glUseProgram(0)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, viewportW, viewportH)
         }
@@ -437,11 +503,12 @@ class GlRenderer(
         val skyTop = parseColor(settings.skyTop)
         for (o in scene.objects) {
             if (!o.active) continue
-            if (o.mesh == null && o.terrain == null) continue
+            if (o.mesh == null && o.terrain == null && o.skeletal == null) continue
             val w = scene.worldOf(o)
             val camDist = (w.position - camEye).length()
             val lod = o.mesh?.let { it.lodEnabled && camDist > it.lodDistance } ?: false
-            val key: String = if (o.terrain != null && o.mesh == null) {
+            val skBundle = if (o.skeletal != null) skeletalBundle(o, project) else null
+            val key: String = if (skBundle != null) skinMeshKey(o, skBundle.first) else if (o.terrain != null && o.mesh == null) {
                 val horizon = camDist > 60f
                 terrainMeshFor(o) ?: continue
             } else meshFor(o, project, lod).first
@@ -449,12 +516,17 @@ class GlRenderer(
             val radius = (meshRadius[key] ?: 1f) * maxOf(w.scale.x, maxOf(w.scale.y, w.scale.z))
             if (sphereOutside(planes, w.position, radius)) { culled++; continue }
             val model = Mat4.fromTRS(w.position, w.rotation, w.scale)
-            val mat = o.mesh?.material ?: o.terrain!!.material
+            val mat = o.mesh?.material ?: o.terrain?.material ?: MaterialDef("#4fc3a1")
             val texId = textureFor(mat.textureAssetId, project)
-            val useProg = when (mat.shader) {
+            val useProg = if (skBundle != null && progSkin != 0) progSkin else when (mat.shader) {
                 ShaderKind.UNLIT -> progUnlit
                 ShaderKind.CUSTOM -> { val cp = customProgram(mat.customFragment); if (cp != 0) cp else progMain }
                 else -> progMain
+            }
+            if (skBundle != null && progSkin != 0) {
+                val sk = o.skeletal!!
+                val clip = skBundle.second.firstOrNull { it.name == sk.clip } ?: skBundle.second.firstOrNull()
+                uploadBones(progSkin, skBundle.third.sample(clip, sk.time), boneLocs)
             }
             if (useProg == 0) continue
             GLES30.glUseProgram(useProg)
@@ -754,6 +826,7 @@ void main(){
   fragColor = vec4(col, 1.0);
 }
 """
+        const val MAX_BONES = 64
         const val FRAG_CUSTOM = """#version 300 es
 precision highp float;
 in vec3 vWorld; in vec3 vNormal; in vec2 vUv; in vec4 vLightPos;
@@ -792,6 +865,50 @@ void main(){
   vec3 c = uAlbedo;
   if(uUseTexture > 0.5) c *= texture(uTexture, vUv).rgb;
   fragColor = vec4(pow(c, vec3(0.4545)), 1.0);
+}
+"""
+        const val VERT_SKIN = """#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aUv;
+layout(location=3) in vec4 aJoint;
+layout(location=4) in vec4 aWeight;
+uniform mat4 uModel; uniform mat4 uMVP; uniform mat4 uLightVP;
+uniform mat4 uBones[64];
+out vec3 vWorld; out vec3 vNormal; out vec2 vUv; out vec4 vLightPos;
+void main(){
+  vec4 skP = vec4(0.0);
+  vec3 skN = vec3(0.0);
+  for(int i=0;i<4;i++){
+    int j = int(aJoint[i] + 0.5);
+    float w = aWeight[i];
+    if(w > 0.001 && j >= 0 && j < 64){
+      skP += w * (uBones[j] * vec4(aPos, 1.0));
+      skN += w * (mat3(uBones[j]) * aNormal);
+    }
+  }
+  vec4 wp = uModel * skP;
+  vWorld = wp.xyz;
+  vNormal = skN == vec3(0.0) ? vec3(0.0, 1.0, 0.0) : normalize(mat3(uModel) * skN);
+  vUv = aUv;
+  vLightPos = uLightVP * wp;
+  gl_Position = uMVP * skP;
+}
+"""
+        const val VERT_SKIN_DEPTH = """#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=3) in vec4 aJoint;
+layout(location=4) in vec4 aWeight;
+uniform mat4 uMVP;
+uniform mat4 uBones[64];
+void main(){
+  vec4 skP = vec4(0.0);
+  for(int i=0;i<4;i++){
+    int j = int(aJoint[i] + 0.5);
+    float w = aWeight[i];
+    if(w > 0.001 && j >= 0 && j < 64) skP += w * (uBones[j] * vec4(aPos, 1.0));
+  }
+  gl_Position = uMVP * skP;
 }
 """
         const val VERT_DEPTH = """#version 300 es

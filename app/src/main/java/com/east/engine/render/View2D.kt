@@ -125,15 +125,26 @@ class View2D(context: Context) : View(context) {
             if (!o.active) continue
             tm.ensureTiles()
             val ox = o.transform.position.x; val oy = o.transform.position.y; val ts = tm.tileSize
+            val sheetBmp = textureFor(tm.textureAssetId, project)
             for (ty in 0 until tm.height) for (tx in 0 until tm.width) {
                 val v = tm.get(tx, ty)
                 if (v == 0) continue
-                val colHex = tm.palette.getOrElse(v) { "#8899aa" }
-                paint.style = Paint.Style.FILL
-                paint.color = colorOf(colHex, Color.GRAY)
                 val x0 = worldToScreenX(ox + tx * ts); val x1 = worldToScreenX(ox + (tx + 1) * ts)
                 val y1 = worldToScreenY(oy + ty * ts); val y0 = worldToScreenY(oy + (ty + 1) * ts)
-                canvas.drawRect(x0, y0, x1, y1, paint)
+                paint.style = Paint.Style.FILL
+                if (sheetBmp != null) {
+                    // Tile sheet: painted value v (1-based) indexes the sheet left->right, top->bottom.
+                    val cols = tm.sheetCols(sheetBmp.width); val rows = tm.sheetRows(sheetBmp.height)
+                    val total = maxOf(1, cols * rows)
+                    val ti = ((v - 1) % total + total) % total
+                    val sx = (ti % cols) * tm.tilePx; val sy = (ti / cols) * tm.tilePx
+                    val src = android.graphics.Rect(sx, sy, sx + tm.tilePx, sy + tm.tilePx)
+                    canvas.drawBitmap(sheetBmp, src, RectF(x0, y0, x1, y1), paint)
+                } else {
+                    val colHex = tm.palette.getOrElse(v) { "#8899aa" }
+                    paint.color = colorOf(colHex, Color.GRAY)
+                    canvas.drawRect(x0, y0, x1, y1, paint)
+                }
                 paint.color = Color.argb(60, 0, 0, 0)
                 paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
                 canvas.drawRect(x0, y0, x1, y1, paint)

@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.*
 import com.east.engine.lua.LuaRuntime
 import com.east.engine.math.Vec3
+import com.east.engine.render.MeshFactory
 import com.east.engine.model.*
 
 interface PanelCallbacks {
@@ -396,6 +397,9 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
             val b = section(container, "Tilemap", { obj.tilemap = null })
             b.addView(label("${tm.width} x ${tm.height} tiles, size ${tm.tileSize}", 10f, Color.parseColor("#7f95ab")))
             numFieldRow(b, "Tile size", tm.tileSize) { tm.tileSize = it }
+            textureSpinner(b, "Sheet texture", tm.textureAssetId, project) { tm.textureAssetId = it }
+            numFieldRow(b, "Sheet tile px", tm.tilePx.toFloat()) { tm.tilePx = maxOf(1, it.toInt()) }
+            b.addView(label("With a sheet texture, painted values 1..N map across the image (left->right, top->bottom) in tilePx squares.", 9f, Color.parseColor("#7f95ab")))
             val r = row()
             r.addView(smallBtn("Paint: solid") { cb.onLog("info", "Tile paint ON (solid): tap tiles in 2D view") ; tilePaintBrush = 1 })
             r.addView(smallBtn("Paint: deco") { tilePaintBrush = 2 })
@@ -462,6 +466,36 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
             b.addView(r)
         }
 
+        // Skeletal animation
+        obj.skeletal?.let { sk ->
+            val b = section(container, "Skeletal Animation", { obj.skeletal = null })
+            if (sk.rig == "builtin") {
+                b.addView(label("Built-in procedural rig (13 joints, walk cycle) — no asset needed.", 10f, Color.parseColor("#7f95ab")))
+                b.addView(smallBtn("Use mesh asset instead") { sk.rig = ""; sk.clip = ""; cb.onChanged(); cb.refreshAll() })
+            } else {
+                b.addView(smallBtn("Use built-in walk rig") { sk.rig = "builtin"; sk.clip = "Walk"; cb.onChanged(); cb.refreshAll(); cb.onLog("info", "Built-in rig assigned to ${obj.name} — press Play") })
+            }
+            val bundle = try { MeshFactory.resolveSkeletal(obj, project) } catch (e: Exception) { if (!sk.rig.isEmpty()) null else { b.addView(label("Skin parse: ${e.message}", 10f, Color.RED)); null } }
+            if (bundle != null) {
+                val names = bundle.second.map { it.name }
+                b.addView(label("${bundle.first.jointCount} joints · clips: ${names.joinToString(", ").ifEmpty { "(none)" }}", 10f, Color.parseColor("#7f95ab")))
+                if (names.isNotEmpty()) {
+                    var pickIdx = names.indexOf(sk.clip).coerceAtLeast(0)
+                    spinnerRow(b, "Clip", names, pickIdx, { it }) { sk.clip = it; cb.onChanged() }
+                }
+            } else if (sk.rig.isEmpty()) {
+                b.addView(label("Tip: assign a skinned .glb/.gltf (Mesh=CUSTOM) or use the built-in rig above.", 9f, Color.parseColor("#7f95ab")))
+            }
+            sliderRow(b, "Speed", sk.speed, 0.1f, 3f) { sk.speed = it }
+            switchRow(b, "Playing", sk.playing) { sk.playing = it }
+            switchRow(b, "Loop", sk.loop) { sk.loop = it }
+            if (sk.playing) {
+                val r2 = row()
+                r2.addView(smallBtn("Scrub ▶") { sk.time = 0f; cb.onLog("info", "${obj.name} animation restarted (Play to run)") })
+                b.addView(r2)
+            }
+        }
+
         // Add component
         val add = section(container, "+ Component")
         val r1 = row()
@@ -485,6 +519,7 @@ class Panels(val ctx: Context, val cb: PanelCallbacks) {
         val r4 = row()
         if (obj.terrain == null) r4.addView(smallBtn("Terrain") { val t = TerrainDef(); t.randomHills(7, 1.6f); obj.terrain = t; cb.onChanged(); cb.refreshAll() })
         if (obj.character == null) r4.addView(smallBtn("Character") { obj.character = CharacterDef(); cb.onChanged(); cb.refreshAll() })
+        if (obj.skeletal == null) r4.addView(smallBtn("Skeletal") { obj.skeletal = SkeletalDef(rig = "builtin", clip = "Walk"); cb.onChanged(); cb.refreshAll(); cb.onLog("info", "Skeletal animation added (built-in walk rig) — press Play") })
         if (obj.visualScript == null) r4.addView(smallBtn("VisualScript") { obj.visualScript = VNodeTypes.starterGraph(); cb.onChanged(); cb.refreshAll(); cb.onLog("info", "Visual script added — edit it in the Nodes tab") })
         add.addView(r4)
     }
