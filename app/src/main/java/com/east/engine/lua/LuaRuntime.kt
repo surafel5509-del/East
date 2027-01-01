@@ -11,18 +11,6 @@ import com.east.engine.math.Vec3
  * transform6 is [pos.x,pos.y,pos.z, rot.x,rot.y,rot.z] in/out.
  */
 class LuaRuntime(val objectName: String) {
-    companion object {
-        /** Injected before every user script: the Storage table over the bridge's global map. */
-        const val STORAGE_PREAMBLE = """
-Storage = Storage or {}
-function Storage.Set(k, v) east_storage_set(tostring(k), tostring(v)) end
-function Storage.Get(k) return east_storage_get(tostring(k)) end
-function Storage.GetOr(k, d) local v = east_storage_get(tostring(k)); if v == nil then return tostring(d) end return v end
-function Storage.Has(k) return east_storage_get(tostring(k)) ~= nil end
-function Storage.Delete(k) east_storage_set(tostring(k), nil) end
-function Storage.Keys() return east_storage_keys() end
-"""
-    }
 
     private var handle: Long = 0
     var lastError: String = ""
@@ -144,6 +132,17 @@ function Storage.Keys() return east_storage_keys() end
     companion object {
         var libLoaded: Boolean = false
         init { try { System.loadLibrary("eastlua"); libLoaded = true } catch (_: Throwable) { libLoaded = false } }
+
+        /** Injected before every user script: the Storage table over the bridge's global map. */
+        const val STORAGE_PREAMBLE = """
+Storage = Storage or {}
+function Storage.Set(k, v) east_storage_set(tostring(k), tostring(v)) end
+function Storage.Get(k) return east_storage_get(tostring(k)) end
+function Storage.GetOr(k, d) local v = east_storage_get(tostring(k)); if v == nil then return tostring(d) end return v end
+function Storage.Has(k) return east_storage_get(tostring(k)) ~= nil end
+function Storage.Delete(k) east_storage_set(tostring(k), nil) end
+function Storage.Keys() return east_storage_keys() end
+"""
 
         /** Global persistent storage behind the Lua Storage API (bridge-side map). */
         @JvmStatic external fun nativeStorageSet(key: String, value: String)
