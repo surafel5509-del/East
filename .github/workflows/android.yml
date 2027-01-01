@@ -39,10 +39,26 @@ jobs:
         run: gradle wrapper --gradle-version 8.9 --distribution-type bin
 
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: |
+          ./gradlew :app:testDebugUnitTest --stacktrace > /tmp/test.log 2>&1
+          EC=$?
+          if [ $EC -ne 0 ]; then
+            grep -E "^e: |error:|FAILURE|What went wrong|Execution failed|AssertionError|expected|but was" /tmp/test.log | head -60 > /tmp/errs.txt
+            while IFS= read -r line; do echo "::error::TESTLOG $line"; done < /tmp/errs.txt
+            tail -20 /tmp/test.log | while IFS= read -r line; do echo "::error::TESTTAIL $line"; done
+            exit $EC
+          fi
 
       - name: Assemble debug APK (includes native Lua libeastlua.so)
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          ./gradlew :app:assembleDebug --stacktrace > /tmp/apk.log 2>&1
+          EC=$?
+          if [ $EC -ne 0 ]; then
+            grep -E "^e: |error:|FAILURE|What went wrong|Execution failed" /tmp/apk.log | head -60 > /tmp/errs2.txt
+            while IFS= read -r line; do echo "::error::APKLOG $line"; done < /tmp/errs2.txt
+            tail -20 /tmp/apk.log | while IFS= read -r line; do echo "::error::APKTAIL $line"; done
+            exit $EC
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
