@@ -3,12 +3,10 @@ package com.east.engine
 import com.east.engine.engine.Runtime
 import com.east.engine.math.Mat4
 import com.east.engine.math.Vec3
-import com.east.engine.model.AnimChannelData
 import com.east.engine.model.AnimMachineDef
 import com.east.engine.model.AnimMachineEvaluator
 import com.east.engine.model.AnimStateDef
 import com.east.engine.model.AnimTransitionDef
-import com.east.engine.model.AnimationClipData
 import com.east.engine.model.GameObject
 import com.east.engine.model.Project
 import com.east.engine.model.SkeletalDef
@@ -16,6 +14,8 @@ import com.east.engine.model.VLink
 import com.east.engine.model.VNode
 import com.east.engine.model.VisualScriptDef
 import com.east.engine.render.AnimationPlayer
+import com.east.engine.render.AnimChannelData
+import com.east.engine.render.AnimationClipData
 import com.east.engine.render.MeshData
 import com.east.engine.render.SkeletalData
 import org.junit.Assert.assertEquals
