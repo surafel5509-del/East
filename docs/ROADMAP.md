@@ -1,5 +1,13 @@
 # EAST Roadmap (honest status)
 
+## Done in v0.2
+- Sculptable terrain (heightfield mesh + collision, sculpt tools, flatten/random hills).
+- Visual scripting: node-graph editor (Nodes tab, ~30 nodes) + runtime executor wired into the play loop.
+- Spotlights (cone falloff), sky env reflections, LOD swapping, custom GLSL shader materials (PBR fallback).
+- GLB import; external .bin resolution for .gltf; sprite-sheet frames; walk-cycle legs.
+- Distance joints (solver-enforced), character controller component.
+- Tests: V2Test covers terrain sculpt/sample/collision, joints, visual-script eval + runtime, character movement/jump, terrain mesh, GLB parse, v2 JSON round-trip.
+
 ## Done in v0.1 (this build)
 
 - Native Android editor app (landscape, touch): hierarchy, inspector, console,
@@ -13,7 +21,13 @@
 - Project templates (3D sandbox, 2D platformer), `.east.json` export/import,
   standalone Player activity, CI-built APK.
 
-## Next phases (not in v0.1 — do not mistake roadmap for shipped features)
+## Next (v0.3 — not shipped yet)
+- Skeletal animation playback (glTF skinning) + editor posing.
+- GPU particle instancing, texture compression (KTX2), more shadow-casting lights.
+- Lua persistence API (save/load player progress), tile-sheet import.
+- FBX→glTF conversion path, mesh preview in Assets.
+
+(Archive of the original v0.1 roadmap follows:)
 
 1. **Asset pipeline**: external `.bin` glTF/GLB, FBX→glTF conversion worker,
    texture compression (ASTC/ETC2), dependency graph, mesh inspection/preview.

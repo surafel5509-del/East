@@ -24,6 +24,12 @@ let it sync (Gradle 8.9 / AGP 8.5.2 / Kotlin 2.0.20 / JDK 17 / NDK 26), run ▶.
 Command line: `./gradlew :app:assembleDebug` (generate the wrapper once with
 `gradle wrapper --gradle-version 8.9` if `gradlew` is missing).
 
+## What's new in v0.2
+- **Sculptable terrain**: heightfield component (Sculpt ↑/↓ tools — drag on the 3D view, Flatten, Random hills) with real mesh + **heightfield collision** (balls rest/roll on slopes). Included in the 3D template.
+- **Visual scripting**: node-graph editor (Nodes tab) — ~30 node types (events, input, math/logic, actions), drag nodes, tap ports to link, ⚙ parameter dialog; runs in Play alongside Lua.
+- **Character controller** component (axis move + grounded jump), **distance joints** (Inspector → Joints, position-projected in the solver), **spotlights** with cone falloff, **sky env reflections**, **LOD mesh swapping**, **custom GLSL materials** (bad GLSL falls back to PBR + console error), **GLB import** + external `.bin` resolution, sprite-sheet frames + walk-cycle legs.
+- Build panel can export `player_project.json` for the standalone player APK.
+
 ## What works today (v0.1)
 
 The editor (landscape, touch-first):
