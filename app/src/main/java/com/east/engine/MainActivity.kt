@@ -56,6 +56,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var consoleText: TextView
     private lateinit var consoleScroll: ScrollView
     private lateinit var assetsBox: LinearLayout
+    private lateinit var assetsScrollView: ScrollView
+    private lateinit var profilerScrollView: ScrollView
+    private lateinit var buildScrollView: ScrollView
     private lateinit var profilerText: TextView
     private lateinit var buildBox: LinearLayout
     private lateinit var bottomPanel: LinearLayout
@@ -317,9 +320,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showBottomTab(tab: String) {
         consoleScroll.visibility = if (tab == "console") View.VISIBLE else View.GONE
-        assetsBox.parent?.let { (it as? View)?.visibility = if (tab == "assets") View.VISIBLE else View.GONE }
-        (profilerText.parent as? View)?.visibility = if (tab == "profiler") View.VISIBLE else View.GONE
-        (buildBox.parent as? View)?.visibility = if (tab == "build") View.VISIBLE else View.GONE
+        assetsScrollView.visibility = if (tab == "assets") View.VISIBLE else View.GONE
+        profilerScrollView.visibility = if (tab == "profiler") View.VISIBLE else View.GONE
+        buildScrollView.visibility = if (tab == "build") View.VISIBLE else View.GONE
         if (tab == "assets") refreshAssets()
         if (tab == "build") buildBuildPanel()
     }
